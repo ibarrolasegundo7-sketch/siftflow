@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from .models import Condition, ConditionType, MatchMode, Rule
+from .security import is_symlink_or_junction
 
 MAX_CONTENT_SCAN_BYTES = 2 * 1024 * 1024
 
@@ -72,7 +73,7 @@ def _evaluate_condition(path: Path, stat_res: os.stat_result, cond: Condition) -
 def matches_rule(path: Path, rule: Rule) -> bool:
     if not rule.enabled or not rule.conditions:
         return False
-    if path.is_symlink():
+    if is_symlink_or_junction(path):
         return False
     try:
         stat_res = path.stat()

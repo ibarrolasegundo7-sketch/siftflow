@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "siftflow"
-version = "1.2.0"
+version = "1.2.0b1"
 description = "Local-first, cross-platform visual file & folder automation engine with dry-run simulation, crash recovery, and rollback."
 readme = "README.md"
 license = {text = "MIT"}
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["automation", "file-management", "hazel-alternative", "local-first", "cli", "productivity"]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: End Users/Desktop",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",

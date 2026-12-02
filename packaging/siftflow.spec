@@ -1,14 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = collect_data_files("siftflow")
-
 a = Analysis(
-    ["../siftflow/desktop.py"],
+    ["entry_gui.py"],
     pathex=[".."],
     binaries=[],
     datas=[("../siftflow/web/static", "siftflow/web/static")],
-    hiddenimports=["uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto"],
+    hiddenimports=[
+        "uvicorn.logging",
+        "uvicorn.loops.auto",
+        "uvicorn.protocols.http.auto",
+        "siftflow.desktop",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

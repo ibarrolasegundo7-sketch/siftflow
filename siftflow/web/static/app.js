@@ -4,7 +4,7 @@ const I18N = {
   es: {
     nav_rules: "Reglas & Carpetas", nav_sim: "Simulador Dry-Run", nav_presets: "Plantillas Listas", nav_history: "Historial & Rollback",
     local_badge: "100% Local · Token Protegido", export_btn: "Exportar JSON", import_btn: "Importar",
-    page_title: "Reglas y Carpetas Vigiladas", page_sub: "Automatiza descargas, facturas, capturas y archivos sin suscripciones.",
+    page_title: "Reglas y Carpetas Vigiladas (Beta)", page_sub: "Automatiza descargas, facturas, capturas y archivos sin suscripciones.",
     btn_dry: "Simular (Dry-Run)", btn_run: "Ejecutar Reglas Ahora",
     kpi_folders: "Carpetas Activas", kpi_rules: "Reglas Activas", kpi_files: "Archivos Organizados", kpi_bytes: "Volumen Procesado",
     hdr_folders: "Carpetas Vigiladas", btn_add_folder: "+ Carpeta", hdr_rules: "Reglas de Automatización", btn_add_rule: "+ Nueva Regla",
@@ -22,7 +22,7 @@ const I18N = {
   en: {
     nav_rules: "Rules & Folders", nav_sim: "Dry-Run Simulator", nav_presets: "Ready Presets", nav_history: "History & Rollback",
     local_badge: "100% Local · Token Protected", export_btn: "Export JSON", import_btn: "Import",
-    page_title: "Rules & Watched Folders", page_sub: "Automate downloads, invoices, screenshots, and files with zero subscriptions.",
+    page_title: "Rules & Watched Folders (Beta)", page_sub: "Automate downloads, invoices, screenshots, and files with zero subscriptions.",
     btn_dry: "Simulate (Dry-Run)", btn_run: "Run Rules Now",
     kpi_folders: "Active Folders", kpi_rules: "Active Rules", kpi_files: "Files Organized", kpi_bytes: "Data Processed",
     hdr_folders: "Watched Folders", btn_add_folder: "+ Folder", hdr_rules: "Automation Rules", btn_add_rule: "+ New Rule",
@@ -39,6 +39,17 @@ const I18N = {
   }
 };
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
 function getToken() {
   const meta = document.querySelector('meta[name="siftflow-token"]');
   return meta ? meta.getAttribute("content") : "";
@@ -48,9 +59,9 @@ function applyLang(lang) {
   state.lang = lang;
   localStorage.setItem("sf_lang", lang);
   const dict = I18N[lang] || I18N.es;
-  document.querySelectorAll("[data-i18n]").forEach((el) => {
-    const k = el.getAttribute("data-i18n");
-    if (dict[k]) el.textContent = dict[k];
+  document.querySelectorAll("[data-i18n]").forEach((node) => {
+    const k = node.getAttribute("data-i18n");
+    if (dict[k]) node.textContent = dict[k];
   });
   document.getElementById("lang-es").classList.toggle("active-lang", lang === "es");
   document.getElementById("lang-en").classList.toggle("active-lang", lang === "en");
@@ -79,10 +90,10 @@ async function api(path, opts = {}) {
 }
 
 function toast(msg) {
-  const el = document.getElementById("toast");
-  el.textContent = msg;
-  el.classList.remove("hidden");
-  setTimeout(() => el.classList.add("hidden"), 3200);
+  const node = document.getElementById("toast");
+  node.textContent = msg;
+  node.classList.remove("hidden");
+  setTimeout(() => node.classList.add("hidden"), 3200);
 }
 
 function fmtBytes(bytes) {
@@ -121,119 +132,156 @@ async function refreshAll() {
 
 function renderFolders() {
   const wrap = document.getElementById("folders-list");
+  clearNode(wrap);
   if (!state.folders.length) {
-    wrap.innerHTML = `<div class="muted">${state.lang === "en" ? "No watched folders yet." : "No hay carpetas vigiladas."}</div>`;
+    wrap.appendChild(el("div", "muted", state.lang === "en" ? "No watched folders yet." : "No hay carpetas vigiladas."));
     return;
   }
-  wrap.innerHTML = state.folders.map((f) => `
-    <div class="item-card">
-      <div>
-        <div class="item-title">
-          ${escapeHtml(f.name)}
-          <span class="badge">${f.recursive ? "Recursive" : "Level 1"}</span>
-        </div>
-        <div class="item-meta mono">${escapeHtml(f.path)}</div>
-      </div>
-      <div class="item-actions">
-        <button class="btn-danger btn-sm" onclick="removeFolder('${f.id}')">${state.lang === "en" ? "Delete" : "Eliminar"}</button>
-      </div>
-    </div>
-  `).join("");
+  state.folders.forEach((f) => {
+    const card = el("div", "item-card");
+    const left = el("div");
+    const title = el("div", "item-title", f.name + " ");
+    title.appendChild(el("span", "badge", f.recursive ? "Recursive" : "Level 1"));
+    left.appendChild(title);
+    left.appendChild(el("div", "item-meta mono", f.path));
+
+    const actions = el("div", "item-actions");
+    const delBtn = el("button", "btn-danger btn-sm", state.lang === "en" ? "Delete" : "Eliminar");
+    delBtn.addEventListener("click", () => removeFolder(f.id));
+    actions.appendChild(delBtn);
+
+    card.appendChild(left);
+    card.appendChild(actions);
+    wrap.appendChild(card);
+  });
 }
 
 function renderRules() {
   const wrap = document.getElementById("rules-list");
+  clearNode(wrap);
   if (!state.rules.length) {
-    wrap.innerHTML = `<div class="muted">${state.lang === "en" ? "No rules configured." : "No hay reglas configuradas."}</div>`;
+    wrap.appendChild(el("div", "muted", state.lang === "en" ? "No rules configured." : "No hay reglas configuradas."));
     return;
   }
   const folderMap = Object.fromEntries(state.folders.map((f) => [f.id, f.name]));
-  wrap.innerHTML = state.rules.map((r) => {
+  state.rules.forEach((r) => {
     const condTxt = r.conditions.map((c) => `${c.type}: ${c.value}`).join(" · ");
-    const actTxt = r.actions.map((a) => `${a.type} → ${a.target || "trash"}`).join(" · ");
-    return `
-      <div class="item-card">
-        <div>
-          <div class="item-title">
-            ${escapeHtml(r.name)}
-            <span class="badge badge-amber">${escapeHtml(folderMap[r.folder_id] || r.folder_id)}</span>
-          </div>
-          <div class="item-meta mono">IF (${r.match_mode.toUpperCase()}): ${escapeHtml(condTxt)}</div>
-          <div class="item-meta mono">THEN: ${escapeHtml(actTxt)}</div>
-        </div>
-        <div class="item-actions">
-          <button class="btn-danger btn-sm" onclick="removeRule('${r.id}')">${state.lang === "en" ? "Delete" : "Eliminar"}</button>
-        </div>
-      </div>
-    `;
-  }).join("");
+    const actTxt = r.actions.map((a) => `${a.type} -> ${a.target || "trash"}`).join(" · ");
+    const card = el("div", "item-card");
+    const left = el("div");
+    const title = el("div", "item-title", r.name + " ");
+    title.appendChild(el("span", "badge badge-amber", folderMap[r.folder_id] || r.folder_id));
+    left.appendChild(title);
+    left.appendChild(el("div", "item-meta mono", `IF (${r.match_mode.toUpperCase()}): ${condTxt}`));
+    left.appendChild(el("div", "item-meta mono", `THEN: ${actTxt}`));
+
+    const actions = el("div", "item-actions");
+    const delBtn = el("button", "btn-danger btn-sm", state.lang === "en" ? "Delete" : "Eliminar");
+    delBtn.addEventListener("click", () => removeRule(r.id));
+    actions.appendChild(delBtn);
+
+    card.appendChild(left);
+    card.appendChild(actions);
+    wrap.appendChild(card);
+  });
 }
 
 function renderFolderSelects() {
-  const opts = state.folders.map((f) => `<option value="${f.id}">${escapeHtml(f.name)} (${escapeHtml(f.path)})</option>`).join("");
-  document.getElementById("rul-folder").innerHTML = opts || `<option value="">--</option>`;
-  document.getElementById("preset-folder-select").innerHTML = opts || `<option value="">--</option>`;
+  ["rul-folder", "preset-folder-select"].forEach((id) => {
+    const sel = document.getElementById(id);
+    clearNode(sel);
+    if (!state.folders.length) {
+      const opt = el("option", "", "--");
+      opt.value = "";
+      sel.appendChild(opt);
+      return;
+    }
+    state.folders.forEach((f) => {
+      const opt = el("option", "", `${f.name} (${f.path})`);
+      opt.value = f.id;
+      sel.appendChild(opt);
+    });
+  });
 }
 
 function renderPresets() {
   const wrap = document.getElementById("presets-grid");
-  wrap.innerHTML = state.presets.map((p) => `
-    <div class="preset-card">
-      <div>
-        <div class="item-title">${escapeHtml(p.name)}</div>
-        <div class="item-meta">${escapeHtml(p.description)}</div>
-      </div>
-      <button class="btn-secondary btn-sm" onclick="installPreset('${p.id}')">${state.lang === "en" ? "Install Preset" : "Instalar en carpeta"}</button>
-    </div>
-  `).join("");
+  clearNode(wrap);
+  state.presets.forEach((p) => {
+    const card = el("div", "preset-card");
+    const top = el("div");
+    top.appendChild(el("div", "item-title", p.name));
+    top.appendChild(el("div", "item-meta", p.description));
+    const btn = el("button", "btn-secondary btn-sm", state.lang === "en" ? "Install Preset" : "Instalar en carpeta");
+    btn.addEventListener("click", () => installPreset(p.id));
+    card.appendChild(top);
+    card.appendChild(btn);
+    wrap.appendChild(card);
+  });
 }
 
 function renderHistory() {
   const wrap = document.getElementById("history-list");
+  clearNode(wrap);
   if (!state.history.length) {
-    wrap.innerHTML = `<div class="muted">${state.lang === "en" ? "No executions recorded yet." : "Aún no hay ejecuciones registradas."}</div>`;
+    wrap.appendChild(el("div", "muted", state.lang === "en" ? "No executions recorded yet." : "Aún no hay ejecuciones registradas."));
     return;
   }
-  wrap.innerHTML = state.history.map((b) => {
-    const badge = b.dry_run
-      ? `<span class="badge">DRY-RUN</span>`
-      : b.reverted
-        ? `<span class="badge badge-amber">REVERTED</span>`
-        : `<span class="badge badge-green">EXECUTED</span>`;
-    const canUndo = !b.dry_run && !b.reverted && b.total_executed > 0;
-    return `
-      <div class="item-card">
-        <div>
-          <div class="item-title mono">${b.batch_id} ${badge}</div>
-          <div class="item-meta">${new Date(b.timestamp).toLocaleString()} · Scanned: ${b.total_scanned} · Matched: ${b.total_matched} · Executed: ${b.total_executed}</div>
-        </div>
-        <div class="item-actions">
-          ${canUndo ? `<button class="btn-secondary btn-sm" onclick="undoBatch('${b.batch_id}')">Undo / Rollback</button>` : ""}
-        </div>
-      </div>
-    `;
-  }).join("");
+  state.history.forEach((b) => {
+    const card = el("div", "item-card");
+    const left = el("div");
+    const title = el("div", "item-title mono", b.batch_id + " ");
+    const badgeClass = b.dry_run ? "badge" : b.reverted ? "badge badge-amber" : "badge badge-green";
+    title.appendChild(el("span", badgeClass, b.state.toUpperCase()));
+    left.appendChild(title);
+    left.appendChild(el("div", "item-meta", `${new Date(b.timestamp).toLocaleString()} · Scanned: ${b.total_scanned} · Matched: ${b.total_matched} · Executed: ${b.total_executed}`));
+
+    const actions = el("div", "item-actions");
+    const canUndo = !b.dry_run && !b.reverted && b.state !== "reverted" && b.operations.length > 0;
+    if (canUndo) {
+      const btn = el("button", "btn-secondary btn-sm", "Undo / Rollback");
+      btn.addEventListener("click", () => undoBatch(b.batch_id));
+      actions.appendChild(btn);
+    }
+    card.appendChild(left);
+    card.appendChild(actions);
+    wrap.appendChild(card);
+  });
 }
 
 async function runEngine(dryRun) {
+  if (!dryRun) {
+    const hasDestructive = state.rules.some((r) => r.enabled && r.actions.some((a) => a.type === "trash" || a.collision === "overwrite"));
+    if (hasDestructive && !window.confirm(state.lang === "en" ? "Active rules include trash/overwrite actions. Execute now?" : "Hay reglas con papelera o sobrescritura. ¿Ejecutar ahora?")) {
+      return;
+    }
+  }
   try {
     const batch = await api("/api/execute", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) });
     if (dryRun) {
       switchTab("simulator");
-      document.getElementById("sim-summary").textContent =
-        `Scanned: ${batch.total_scanned} · Matched: ${batch.total_matched} · Operations: ${batch.operations.length}`;
+      document.getElementById("sim-summary").textContent = `Scanned: ${batch.total_scanned} · Matched: ${batch.total_matched} · Operations: ${batch.operations.length}`;
       const tbody = document.getElementById("sim-tbody");
-      tbody.innerHTML = batch.operations.length
-        ? batch.operations.map((op) => `
-            <tr>
-              <td>${escapeHtml(op.rule_name)}</td>
-              <td>${op.action_type}</td>
-              <td>${escapeHtml(op.source_path)}</td>
-              <td>${escapeHtml(op.destination_path)}</td>
-              <td><span class="badge">${op.status}</span></td>
-            </tr>
-          `).join("")
-        : `<tr><td colspan="5" class="muted">No files matched active rules.</td></tr>`;
+      clearNode(tbody);
+      if (!batch.operations.length) {
+        const tr = el("tr");
+        const td = el("td", "muted", "No files matched active rules.");
+        td.colSpan = 5;
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        batch.operations.forEach((op) => {
+          const tr = el("tr");
+          tr.appendChild(el("td", "", op.rule_name));
+          tr.appendChild(el("td", "", op.action_type));
+          tr.appendChild(el("td", "", op.source_path));
+          tr.appendChild(el("td", "", op.destination_path));
+          const stTd = el("td");
+          stTd.appendChild(el("span", "badge", op.status));
+          tr.appendChild(stTd);
+          tbody.appendChild(tr);
+        });
+      }
       toast("Dry-Run completed");
     } else {
       toast(`Executed: ${batch.total_executed} operations`);
@@ -244,25 +292,29 @@ async function runEngine(dryRun) {
   }
 }
 
-window.removeFolder = async (id) => { await api(`/api/folders/${id}`, { method: "DELETE" }); toast("Deleted"); refreshAll(); };
-window.removeRule = async (id) => { await api(`/api/rules/${id}`, { method: "DELETE" }); toast("Deleted"); refreshAll(); };
-window.installPreset = async (presetId) => {
+async function removeFolder(id) { await api(`/api/folders/${encodeURIComponent(id)}`, { method: "DELETE" }); toast("Deleted"); refreshAll(); }
+async function removeRule(id) { await api(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" }); toast("Deleted"); refreshAll(); }
+async function installPreset(presetId) {
   const folderId = document.getElementById("preset-folder-select").value;
   if (!folderId) return toast("Select a folder first");
   await api("/api/presets/install", { method: "POST", body: JSON.stringify({ preset_id: presetId, folder_id: folderId }) });
   toast("Preset installed");
   await refreshAll();
   switchTab("rules");
-};
-window.undoBatch = async (batchId) => { await api(`/api/undo/${batchId}`, { method: "POST" }); toast(`Reverted ${batchId}`); refreshAll(); };
+}
+async function undoBatch(batchId) {
+  try {
+    await api(`/api/undo/${encodeURIComponent(batchId)}`, { method: "POST" });
+    toast(`Reverted ${batchId}`);
+  } catch (e) {
+    toast(e.message);
+  }
+  refreshAll();
+}
 
 function switchTab(name) {
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 document.querySelectorAll(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
@@ -293,18 +345,22 @@ document.querySelectorAll("[data-close]").forEach((btn) =>
 
 document.getElementById("form-folder").addEventListener("submit", async (e) => {
   e.preventDefault();
-  await api("/api/folders", {
-    method: "POST",
-    body: JSON.stringify({
-      name: document.getElementById("fld-name").value,
-      path: document.getElementById("fld-path").value,
-      recursive: document.getElementById("fld-recursive").checked,
-    }),
-  });
-  document.getElementById("modal-folder").classList.add("hidden");
-  e.target.reset();
-  toast("Folder saved");
-  refreshAll();
+  try {
+    await api("/api/folders", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("fld-name").value,
+        path: document.getElementById("fld-path").value,
+        recursive: document.getElementById("fld-recursive").checked,
+      }),
+    });
+    document.getElementById("modal-folder").classList.add("hidden");
+    e.target.reset();
+    toast("Folder saved");
+    refreshAll();
+  } catch (err) {
+    toast(err.message);
+  }
 });
 
 document.getElementById("form-rule").addEventListener("submit", async (e) => {
@@ -341,9 +397,19 @@ document.getElementById("btn-export").addEventListener("click", async () => {
 document.getElementById("input-import").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  await api("/api/import", { method: "POST", body: await file.text() });
-  toast("Imported");
-  refreshAll();
+  try {
+    const parsed = JSON.parse(await file.text());
+    const hasDestructive = (parsed.rules || []).some((r) => (r.actions || []).some((a) => a.type === "trash" || a.collision === "overwrite"));
+    if (hasDestructive) {
+      parsed.confirm_destructive = window.confirm(state.lang === "en" ? "Imported JSON contains destructive rules (trash/overwrite). Confirm import?" : "El JSON importado contiene reglas destructivas (papelera/sobrescritura). ¿Confirmar importación?");
+      if (!parsed.confirm_destructive) return;
+    }
+    await api("/api/import", { method: "POST", body: JSON.stringify(parsed) });
+    toast("Imported");
+    refreshAll();
+  } catch (err) {
+    toast(err.message);
+  }
 });
 
 applyLang(state.lang);

@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from .executor import run_rules
 from .models import ExecutionBatch
+from .security import is_symlink_or_junction
 from .storage import Storage
 
 try:
@@ -21,7 +22,8 @@ except ImportError:
 class FolderWatcher:
     """
     Cross-platform folder watcher with dynamic Watchdog folder syncing,
-    trailing-edge debounce (zero lost events), and self-event anti-loop filtering.
+    trailing-edge debounce (zero lost events), ordered shutdown waiting for active workers,
+    and tight self-event anti-loop filtering.
     """
 
     def __init__(
@@ -29,11 +31,13 @@ class FolderWatcher:
         storage: Storage,
         interval_seconds: float = 1.5,
         debounce_seconds: float = 0.5,
+        stability_seconds: float = 0.0,
         on_batch: Callable[[ExecutionBatch], None] | None = None,
     ) -> None:
         self.storage = storage
         self.interval_seconds = interval_seconds
         self.debounce_seconds = debounce_seconds
+        self.stability_seconds = stability_seconds
         self.on_batch = on_batch
         self._stop_event = threading.Event()
         self._paused = threading.Event()
@@ -43,6 +47,7 @@ class FolderWatcher:
         self._pending_rerun: set[str] = set()
         self._self_paths: dict[str, float] = {}
         self._active_watches: dict[str, tuple[str, bool, Any]] = {}
+        self._active_workers: set[threading.Thread] = set()
         self._lock = threading.Lock()
 
     @property
@@ -60,7 +65,7 @@ class FolderWatcher:
         return self._paused.is_set()
 
     def _record_self_paths(self, batch: ExecutionBatch) -> None:
-        expiry = time.monotonic() + max(2.0, self.debounce_seconds * 4)
+        expiry = time.monotonic() + 0.4
         with self._lock:
             for op in batch.operations:
                 if op.status == "executed":
@@ -96,14 +101,21 @@ class FolderWatcher:
             timer.start()
 
     def _run_debounced(self, folder_id: str) -> None:
+        cur_thread = threading.current_thread()
         with self._lock:
             self._timers.pop(folder_id, None)
             if self._paused.is_set() or self._stop_event.is_set():
                 return
             self._running_folders.add(folder_id)
+            self._active_workers.add(cur_thread)
 
         try:
-            batch = run_rules(self.storage, folder_id=folder_id, dry_run=False)
+            batch = run_rules(
+                self.storage,
+                folder_id=folder_id,
+                dry_run=False,
+                stability_seconds=self.stability_seconds,
+            )
             self._record_self_paths(batch)
             if batch.operations and self.on_batch:
                 self.on_batch(batch)
@@ -111,6 +123,7 @@ class FolderWatcher:
             rerun = False
             with self._lock:
                 self._running_folders.discard(folder_id)
+                self._active_workers.discard(cur_thread)
                 if folder_id in self._pending_rerun:
                     self._pending_rerun.discard(folder_id)
                     rerun = True
@@ -118,16 +131,14 @@ class FolderWatcher:
                 self.schedule_folder_event(folder_id)
 
     def sync_watches(self, observer: Any, handler_factory: Callable[[str], Any]) -> None:
-        """Dynamically add, update, or remove Watchdog watches as folders change in Storage."""
         desired: dict[str, tuple[str, bool]] = {}
         for folder in self.storage.list_folders():
             if not folder.enabled:
                 continue
             fpath = Path(folder.path).expanduser().resolve()
-            if fpath.exists() and fpath.is_dir():
+            if fpath.exists() and fpath.is_dir() and not is_symlink_or_junction(fpath):
                 desired[folder.id] = (str(fpath), folder.recursive)
 
-        # Unschedule removed or changed watches
         for fid in list(self._active_watches.keys()):
             old_path, old_rec, watch_handle = self._active_watches[fid]
             if fid not in desired or desired[fid] != (old_path, old_rec):
@@ -137,7 +148,6 @@ class FolderWatcher:
                     pass
                 self._active_watches.pop(fid, None)
 
-        # Schedule new or updated watches
         for fid, (fpath_str, rec) in desired.items():
             if fid not in self._active_watches:
                 watch_handle = observer.schedule(handler_factory(fid), fpath_str, recursive=rec)
@@ -145,11 +155,11 @@ class FolderWatcher:
 
     def _scan_snapshot(self, folder_path: Path, recursive: bool) -> dict[str, float]:
         snap: dict[str, float] = {}
-        if not folder_path.exists() or not folder_path.is_dir():
+        if not folder_path.exists() or not folder_path.is_dir() or is_symlink_or_junction(folder_path):
             return snap
         items = folder_path.rglob("*") if recursive else folder_path.iterdir()
         for item in items:
-            if item.name.startswith(".") or item.is_symlink():
+            if item.name.startswith(".") or is_symlink_or_junction(item):
                 continue
             try:
                 snap[str(item)] = item.stat().st_mtime
@@ -158,17 +168,22 @@ class FolderWatcher:
         return snap
 
     def poll_once(self) -> list[ExecutionBatch]:
-        if self._paused.is_set():
+        if self._paused.is_set() or self._stop_event.is_set():
             return []
         batches: list[ExecutionBatch] = []
         for folder in self.storage.list_folders():
-            if not folder.enabled:
+            if not folder.enabled or self._stop_event.is_set():
                 continue
             fpath = Path(folder.path).expanduser()
             current = self._scan_snapshot(fpath, folder.recursive)
             prev = self._snapshots.get(folder.id)
             if prev is None or current != prev:
-                batch = run_rules(self.storage, folder_id=folder.id, dry_run=False)
+                batch = run_rules(
+                    self.storage,
+                    folder_id=folder.id,
+                    dry_run=False,
+                    stability_seconds=self.stability_seconds,
+                )
                 self._record_self_paths(batch)
                 self._snapshots[folder.id] = self._scan_snapshot(fpath, folder.recursive)
                 if batch.operations:
@@ -209,9 +224,14 @@ class FolderWatcher:
                 self.poll_once()
                 self._stop_event.wait(self.interval_seconds)
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 5.0) -> None:
+        """Ordered shutdown: cancel timers, signal stop, and wait for active worker threads."""
         self._stop_event.set()
         with self._lock:
             for t in self._timers.values():
                 t.cancel()
             self._timers.clear()
+            workers = list(self._active_workers)
+        for w in workers:
+            if w is not threading.current_thread():
+                w.join(timeout=timeout)

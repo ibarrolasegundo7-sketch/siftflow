@@ -13,7 +13,8 @@ from pydantic import BaseModel
 from .. import __version__
 from ..autostart import is_autostart_enabled, set_autostart
 from ..core.executor import recover_interrupted_batches, run_rules, undo_batch
-from ..core.models import ImportConfigPayload, Rule, WatchFolder
+from ..core.models import ActionType, CollisionPolicy, ImportConfigPayload, Rule, WatchFolder
+from ..core.security import validate_watch_path
 from ..core.presets import PRESET_CATALOG, build_rule_from_preset
 from ..core.storage import Storage, _to_dict, get_default_data_dir
 
@@ -116,10 +117,13 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
 
     @app.post("/api/folders", dependencies=[Depends(require_token)])
     def upsert_folder(folder: WatchFolder) -> WatchFolder:
-        p = Path(folder.path).expanduser()
-        if not p.exists():
+        try:
+            validated = validate_watch_path(folder.path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not validated.exists():
             try:
-                p.mkdir(parents=True, exist_ok=True)
+                validated.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 raise HTTPException(status_code=400, detail=f"Cannot access path: {exc}")
         return storage.upsert_folder(folder)
@@ -205,23 +209,25 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     def export_config() -> JSONResponse:
         return JSONResponse(content=storage.export_config())
 
-    def _validate_safe_watch_path(raw_path: str) -> None:
-        p = Path(raw_path).expanduser().resolve()
-        if p == p.parent or str(p).lower() in {"c:\\windows", "/etc", "/usr", "/bin", "/sbin"}:
-            raise HTTPException(status_code=400, detail=f"Refusing unsafe system directory: {p}")
-        data_dir = get_default_data_dir().resolve()
-        try:
-            p.relative_to(data_dir)
-            raise HTTPException(status_code=400, detail="Cannot watch SiftFlow internal data directory")
-        except ValueError:
-            pass
-
     @app.post("/api/import", dependencies=[Depends(require_token)])
     def import_config(payload: ImportConfigPayload) -> dict[str, int]:
         if len(payload.folders) > 100 or len(payload.rules) > 500:
             raise HTTPException(status_code=400, detail="Import payload exceeds safety limits")
         for f in payload.folders:
-            _validate_safe_watch_path(f.path)
+            try:
+                validate_watch_path(f.path)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        has_destructive = any(
+            a.type == ActionType.TRASH or a.collision == CollisionPolicy.OVERWRITE
+            for r in payload.rules
+            for a in r.actions
+        )
+        if has_destructive and not payload.confirm_destructive:
+            raise HTTPException(
+                status_code=400,
+                detail="Import contains destructive rules (trash/overwrite); explicit confirm_destructive=true required",
+            )
         return storage.import_config(_to_dict(payload))
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

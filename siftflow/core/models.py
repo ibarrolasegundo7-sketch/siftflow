@@ -71,6 +71,32 @@ class WatchFolder(BaseModel):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
+OperationStatus = Literal[
+    "planned",
+    "rejected",
+    "backup_started",
+    "backup_verified",
+    "pending",
+    "executed",
+    "skipped",
+    "restore_started",
+    "reverted",
+    "conflict",
+    "error",
+]
+
+BatchState = Literal[
+    "simulated",
+    "in_progress",
+    "completed",
+    "interrupted",
+    "restoring",
+    "partially_reverted",
+    "reverted",
+    "conflict",
+]
+
+
 class PlannedOperation(BaseModel):
     op_index: int = 0
     rule_id: str
@@ -79,7 +105,7 @@ class PlannedOperation(BaseModel):
     destination_path: str
     action_type: ActionType
     size_bytes: int
-    status: Literal["planned", "pending", "executed", "skipped", "error", "reverted"] = "planned"
+    status: OperationStatus = "planned"
     message: str = ""
     backup_path: str | None = None
     backup_sha256: str | None = None
@@ -93,7 +119,7 @@ class ExecutionBatch(BaseModel):
     timestamp: str
     dry_run: bool
     folder_id: str | None = None
-    state: Literal["simulated", "in_progress", "completed", "interrupted", "partially_reverted", "reverted"] = "completed"
+    state: BatchState = "completed"
     total_scanned: int = 0
     total_matched: int = 0
     total_executed: int = 0
@@ -103,6 +129,7 @@ class ExecutionBatch(BaseModel):
 
 
 class ImportConfigPayload(BaseModel):
-    version: str = "1.2.0"
+    version: str = "1.2.0-beta.1"
+    confirm_destructive: bool = False
     folders: list[WatchFolder] = Field(default_factory=list)
     rules: list[Rule] = Field(default_factory=list)

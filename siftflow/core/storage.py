@@ -290,7 +290,7 @@ class Storage:
     def list_interrupted_batches(self) -> list[ExecutionBatch]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM batches WHERE state IN ('in_progress', 'interrupted') ORDER BY timestamp DESC"
+                "SELECT * FROM batches WHERE state IN ('in_progress', 'interrupted', 'restoring') ORDER BY timestamp DESC"
             ).fetchall()
         return [
             ExecutionBatch(

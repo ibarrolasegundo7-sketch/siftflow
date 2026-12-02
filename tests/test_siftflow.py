@@ -12,7 +12,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from siftflow.autostart import is_autostart_enabled, set_autostart
-from siftflow.core.executor import recover_interrupted_batches, run_rules, undo_batch
+import errno
+import multiprocessing
+from siftflow.core.executor import _compute_path_digest, recover_interrupted_batches, run_rules, undo_batch
 from siftflow.core.i18n import t
 from siftflow.core.locking import execution_lock
 from siftflow.core.models import (
@@ -32,6 +34,15 @@ from siftflow.core.watcher import FolderWatcher
 from siftflow.tray import create_tray_image
 from siftflow.web.app import create_app
 
+
+
+def _mp_worker(db_path_str: str, folder_id: str, trash_str: str, backups_str: str, q):
+    try:
+        st = Storage(db_path_str)
+        b = run_rules(st, folder_id=folder_id, dry_run=False, trash_dir=Path(trash_str), backups_dir=Path(backups_str))
+        q.put(("ok", b.total_executed, b.total_errors))
+    except Exception as exc:
+        q.put(("err", str(exc)))
 
 class TestSiftFlowAuditV12(unittest.TestCase):
     def setUp(self):
@@ -226,7 +237,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         # Undo must revert b.txt, refuse a.txt, and mark state='partially_reverted'
         part = undo_batch(self.storage, batch.batch_id)
         self.assertFalse(part.reverted)
-        self.assertEqual(part.state, "partially_reverted")
+        self.assertEqual(part.state, "conflict")
         self.assertTrue(f2.exists())
         self.assertTrue(dest_a.exists())
 
@@ -257,7 +268,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         b_path.write_bytes(b"CORRUPTED_BYTES")
 
         res = undo_batch(self.storage, batch.batch_id)
-        self.assertEqual(res.state, "partially_reverted")
+        self.assertEqual(res.state, "conflict")
         self.assertIn("SHA-256 mismatch", res.operations[0].message)
 
     def test_dry_run_equivalence_multi_rule_and_chained(self):
@@ -309,7 +320,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         real_txt = self.watch_dir / "normal.txt"
         real_txt.write_text("ok", encoding="utf-8")
         batch2 = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
-        self.assertEqual(batch2.operations[0].status, "error")
+        self.assertEqual(batch2.operations[0].status, "rejected")
         self.assertIn("escapes", batch2.operations[0].message)
 
         # API /api/import rejects root '/'
@@ -405,7 +416,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         # Modify a file inside moved directory -> undo must refuse
         (old_pkg / "sub" / "new.txt").write_text("TAMPERED", encoding="utf-8")
         part = undo_batch(self.storage, batch.batch_id)
-        self.assertEqual(part.state, "partially_reverted")
+        self.assertEqual(part.state, "conflict")
         self.assertIn("SHA-256 mismatch", part.operations[0].message)
         # Backup must STILL exist after error!
         self.assertTrue(Path(batch.operations[0].backup_path).exists())
@@ -439,7 +450,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         # Occupy src with a new file so undo_batch fails
         src.write_text("OCCUPYING_SRC", encoding="utf-8")
         res = undo_batch(self.storage, batch.batch_id)
-        self.assertEqual(res.state, "partially_reverted")
+        self.assertEqual(res.state, "conflict")
         # Backup MUST still be preserved on disk!
         self.assertTrue(b_path.exists())
         self.assertEqual(b_path.read_text(encoding="utf-8"), "BACKUP_DATA")
@@ -498,6 +509,266 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         rec_res = client.post("/api/recovery", headers={"X-SiftFlow-Token": token})
         self.assertEqual(rec_res.status_code, 200)
         self.assertEqual(rec_res.json()["recovered_count"], 0)
+
+    def test_p0_1_empty_destination_never_deletes_cwd(self):
+        """Regression: rejected COPY with destination_path='' must NEVER run rmtree on CWD."""
+        cwd_dir = self.base / "safe_cwd"
+        cwd_dir.mkdir()
+        keep_file = cwd_dir / "precious_user_file.txt"
+        keep_file.write_text("DO_NOT_DELETE", encoding="utf-8")
+
+        src_dir = self.watch_dir / "my_folder"
+        src_dir.mkdir()
+        (src_dir / "a.txt").write_text("a", encoding="utf-8")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Invalid Copy",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.ITEM_TYPE, value="dir")],
+                actions=[Action(type=ActionType.COPY, target="../../outside")],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(batch.operations[0].status, "rejected")
+        self.assertEqual(batch.operations[0].destination_path, "")
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(cwd_dir)
+            undo_batch(self.storage, batch.batch_id)
+        finally:
+            os.chdir(old_cwd)
+
+        self.assertTrue(keep_file.exists())
+        self.assertEqual(keep_file.read_text(encoding="utf-8"), "DO_NOT_DELETE")
+
+    def test_p0_2_false_recovery_both_missing_reports_conflict(self):
+        src = self.watch_dir / "ghost.txt"
+        src.write_text("ghost", encoding="utf-8")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Move Ghost",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out")],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        # Externally delete destination so BOTH src and dest are missing
+        Path(batch.operations[0].destination_path).unlink()
+        self.assertFalse(src.exists())
+
+        res = undo_batch(self.storage, batch.batch_id)
+        self.assertFalse(res.reverted)
+        self.assertEqual(res.state, "conflict")
+        self.assertEqual(res.operations[0].status, "conflict")
+
+    def test_p0_3_unknown_zip_never_deleted(self):
+        out_dir = self.watch_dir / "Zips"
+        out_dir.mkdir()
+        unknown_zip = out_dir / "important.zip"
+        unknown_zip.write_bytes(b"PREEXISTING_UNKNOWN_ZIP")
+
+        pending_batch = ExecutionBatch(
+            batch_id="bat_unknown_zip",
+            timestamp="2026-12-02T12:00:00Z",
+            dry_run=False,
+            state="in_progress",
+            operations=[
+                PlannedOperation(
+                    op_index=0,
+                    rule_id="r1",
+                    rule_name="Zip",
+                    source_path=str(self.watch_dir / "important.txt"),
+                    destination_path=str(unknown_zip),
+                    action_type=ActionType.ARCHIVE_ZIP,
+                    size_bytes=10,
+                    status="pending",
+                    dest_sha256=None,
+                )
+            ],
+        )
+        self.storage.save_batch(pending_batch)
+        res = recover_interrupted_batches(self.storage, auto_rollback=True)
+        self.assertEqual(res[0].state, "conflict")
+        self.assertTrue(unknown_zip.exists())
+        self.assertEqual(unknown_zip.read_bytes(), b"PREEXISTING_UNKNOWN_ZIP")
+
+    def test_p0_4_directory_manifest_unambiguous(self):
+        d1 = self.base / "tree1"
+        d2 = self.base / "tree2"
+        d3 = self.base / "tree3_empty_sub"
+        d1.mkdir(); d2.mkdir(); d3.mkdir()
+
+        # Ambiguous boundary test: file 'a_b' vs dir 'a' / file 'b'
+        (d1 / "a_b").write_bytes(b"hello")
+        (d2 / "a").mkdir()
+        (d2 / "a" / "b").write_bytes(b"hello")
+        (d3 / "empty_dir").mkdir()
+
+        h1 = _compute_path_digest(d1)
+        h2 = _compute_path_digest(d2)
+        h3 = _compute_path_digest(d3)
+        self.assertIsNotNone(h1)
+        self.assertNotEqual(h1, h2)
+        self.assertNotEqual(h1, h3)
+        self.assertNotEqual(h2, h3)
+
+        # Symlink target difference inside directories
+        s1 = self.base / "sym1"; s1.mkdir()
+        s2 = self.base / "sym2"; s2.mkdir()
+        (s1 / "lnk").symlink_to("/tmp/target_one")
+        (s2 / "lnk").symlink_to("/tmp/target_two")
+        self.assertNotEqual(_compute_path_digest(s1), _compute_path_digest(s2))
+
+    def test_p0_5_interruption_during_undo_idempotent(self):
+        src = self.watch_dir / "undo_crash.txt"
+        src.write_text("RECOVER_ME", encoding="utf-8")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Move",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out")],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+
+        real_move = shutil.move
+        def crash_during_undo(s, d):
+            real_move(s, d)
+            raise SystemExit("CRASH_MID_UNDO")
+
+        with patch("siftflow.core.executor.shutil.move", side_effect=crash_during_undo):
+            with self.assertRaises(SystemExit):
+                undo_batch(self.storage, batch.batch_id)
+
+        # State in SQLite is genuinely 'restoring' with op 'restore_started'
+        rec = recover_interrupted_batches(self.storage, auto_rollback=True)
+        self.assertEqual(rec[0].state, "reverted")
+        self.assertTrue(rec[0].reverted)
+        self.assertTrue(src.exists())
+        self.assertEqual(src.read_text(encoding="utf-8"), "RECOVER_ME")
+
+    def test_p1_4_file_stability_skips_actively_written_file(self):
+        f = self.watch_dir / "downloading.part"
+        f.write_bytes(b"chunk1")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Move Part",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="part")],
+                actions=[Action(type=ActionType.MOVE, target="Done")],
+            )
+        )
+        stop_w = threading.Event()
+        def writer():
+            while not stop_w.is_set():
+                with open(f, "ab") as fh:
+                    fh.write(b"x")
+                time.sleep(0.02)
+
+        t_w = threading.Thread(target=writer, daemon=True)
+        t_w.start()
+        time.sleep(0.03)
+        b_active = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.08, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        stop_w.set()
+        t_w.join(timeout=2)
+        self.assertEqual(b_active.total_executed, 0)
+        self.assertTrue(f.exists())
+
+        # Once writer stops, file is stable and moves cleanly
+        b_done = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.05, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(b_done.total_executed, 1)
+
+    def test_p1_8_destructive_import_requires_confirmation(self):
+        token = "imp_tok_1234567890"
+        client = TestClient(create_app(db_path=self.db_path, api_token=token))
+        payload = {
+            "folders": [{"id": "f1", "name": "DL", "path": str(self.watch_dir)}],
+            "rules": [{
+                "name": "Trash Old",
+                "folder_id": "f1",
+                "conditions": [{"type": "extension", "value": "tmp"}],
+                "actions": [{"type": "trash", "target": ""}],
+            }],
+        }
+        r1 = client.post("/api/import", json=payload, headers={"X-SiftFlow-Token": token})
+        self.assertEqual(r1.status_code, 400)
+        payload["confirm_destructive"] = True
+        r2 = client.post("/api/import", json=payload, headers={"X-SiftFlow-Token": token})
+        self.assertEqual(r2.status_code, 200)
+
+    def test_p1_10_multiprocess_concurrency(self):
+        for i in range(6):
+            (self.watch_dir / f"item_{i}.txt").write_text(f"data-{i}", encoding="utf-8")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Move TXT",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out")],
+            )
+        )
+        ctx = multiprocessing.get_context("spawn")
+        q = ctx.Queue()
+        p1 = ctx.Process(target=_mp_worker, args=(str(self.db_path), folder.id, str(self.trash_dir), str(self.backups_dir), q))
+        p2 = ctx.Process(target=_mp_worker, args=(str(self.db_path), folder.id, str(self.trash_dir), str(self.backups_dir), q))
+        p1.start(); p2.start()
+        p1.join(timeout=10); p2.join(timeout=10)
+        res = [q.get(timeout=5), q.get(timeout=5)]
+        self.assertTrue(all(r[0] == "ok" for r in res))
+        self.assertEqual(sum(r[1] for r in res), 6)
+        self.assertEqual(len(list((self.watch_dir / "Out").glob("*.txt"))), 6)
+
+    def test_p2_disk_full_permission_error_and_watcher_shutdown(self):
+        (self.watch_dir / "a.txt").write_text("hello", encoding="utf-8")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Move",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out")],
+            )
+        )
+        with patch("siftflow.core.executor.shutil.move", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            b_enospc = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(b_enospc.total_errors, 1)
+        self.assertTrue((self.watch_dir / "a.txt").exists())
+
+        with patch("siftflow.core.executor.shutil.move", side_effect=PermissionError(errno.EACCES, "Permission denied")):
+            b_perm = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(b_perm.total_errors, 1)
+
+        # Ordered watcher shutdown during active run
+        watcher = FolderWatcher(self.storage, debounce_seconds=0.02)
+        watcher.schedule_folder_event(folder.id)
+        watcher.stop(timeout=2.0)
+
+    def test_p2_scale_2000_files(self):
+        for i in range(2000):
+            (self.watch_dir / f"f_{i:04d}.log").write_bytes(b"1")
+        folder = self.storage.upsert_folder(WatchFolder(name="Big", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Dry Scan 2000",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="log")],
+                actions=[Action(type=ActionType.MOVE, target="Logs")],
+            )
+        )
+        t0 = time.monotonic()
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(batch.total_matched, 2000)
+        self.assertLess(elapsed, 5.0)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
