@@ -1,4 +1,4 @@
-# SiftFlow (Beta — v1.2.0-beta.2)
+# SiftFlow (Beta — v1.2.0-beta.3)
 
 [![CI](https://github.com/ibarrolasegundo7-sketch/siftflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ibarrolasegundo7-sketch/siftflow/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-amber.svg)](LICENSE)
@@ -23,7 +23,7 @@ SiftFlow is a free, open-source alternative to paid macOS-only utilities like Ha
 ## Download & Installation
 
 ### Pre-built Executables (GitHub Releases)
-> **Status:** Beta (`v1.2.0-beta.2`). Automated executable builds (`siftflow-windows-x64.exe`, `SiftFlow-x86_64.AppImage`, `SHA256SUMS.txt`) are configured in `.github/workflows/release.yml` and generated when a release tag is published on GitHub.
+> **Status:** Beta (`v1.2.0-beta.3`). Automated executable builds (`siftflow-windows-x64.exe`, `SiftFlow-x86_64.AppImage`, `SHA256SUMS.txt`) are configured in `.github/workflows/release.yml` and generated when a release tag is published on GitHub.
 - **Windows:** `siftflow-windows-x64.exe` (no terminal required)
 - **Linux:** `SiftFlow-x86_64.AppImage` (`chmod +x SiftFlow-x86_64.AppImage && ./SiftFlow-x86_64.AppImage`)
 

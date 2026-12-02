@@ -19,7 +19,7 @@ from .models import (
     PlannedOperation,
     Rule,
 )
-from .security import is_symlink_or_junction, validate_safe_deletion_target
+from .security import has_destructive_actions, is_symlink_or_junction, validate_safe_deletion_target
 from .storage import Storage, get_default_data_dir
 
 DEFAULT_STABILITY_SECONDS = 0.25
@@ -88,31 +88,74 @@ def _compute_path_digest(path: Path) -> str | None:
     return None
 
 
+def _legacy_v11_dir_digest(path: Path) -> str | None:
+    """Legacy v1.1 directory hash format for safe backward-compatible verification."""
+    if not path.is_dir() or is_symlink_or_junction(path):
+        return None
+    try:
+        h = hashlib.sha256()
+        entries = sorted(
+            (p for p in path.rglob("*") if not is_symlink_or_junction(p)),
+            key=lambda p: p.relative_to(path).as_posix(),
+        )
+        for entry in entries:
+            rel = entry.relative_to(path).as_posix().encode("utf-8")
+            if entry.is_dir():
+                h.update(b"D:" + rel + b"\n")
+            elif entry.is_file():
+                h.update(b"F:" + rel + b":")
+                with entry.open("rb") as f:
+                    for chunk in iter(lambda: f.read(65536), b""):
+                        h.update(chunk)
+                h.update(b"\n")
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
 def _matches_digest(path: Path, expected_digest: str) -> bool:
     """
-    Verify integrity against the v1.2 manifest digest, with safe backward compatibility
-    for legacy v1.0/v1.1 raw single-file SHA-256 hex digests.
+    Verify integrity against v1.2+ manifest digest, with safe backward compatibility
+    for legacy v1.0/v1.1 raw single-file SHA-256 and v1.1 directory hashes.
     """
     if _compute_path_digest(path) == expected_digest:
         return True
-    if path.is_file() and not is_symlink_or_junction(path):
+    if is_symlink_or_junction(path):
+        return False
+    if path.is_file():
         try:
             return _sha256_single_file(path) == expected_digest
         except OSError:
             return False
+    if path.is_dir():
+        return _legacy_v11_dir_digest(path) == expected_digest
     return False
 
 
-def _is_file_stable(path: Path, stability_seconds: float) -> bool:
-    if stability_seconds <= 0 or not path.is_file():
-        return True
-    try:
-        st1 = path.stat()
-        time.sleep(stability_seconds)
-        st2 = path.stat()
-        return (st1.st_size == st2.st_size) and (st1.st_mtime_ns == st2.st_mtime_ns)
-    except OSError:
-        return False
+def migrate_legacy_batches(storage: Storage) -> int:
+    """Upgrade historical v1.0/v1.1 hashes on disk-verified entries to v1.2 manifest digests."""
+    migrated = 0
+    for batch in storage.list_batches(limit=1000):
+        changed = False
+        for op in batch.operations:
+            if op.status == "executed" and op.source_sha256:
+                target = Path(op.destination_path) if op.action_type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH) else Path(op.source_path)
+                if target.exists():
+                    new_digest = _compute_path_digest(target)
+                    if new_digest and op.source_sha256 != new_digest and _matches_digest(target, op.source_sha256):
+                        op.source_sha256 = new_digest
+                        changed = True
+            if op.backup_path and op.backup_sha256:
+                bp = Path(op.backup_path)
+                if bp.exists():
+                    new_b_digest = _compute_path_digest(bp)
+                    if new_b_digest and op.backup_sha256 != new_b_digest and _matches_digest(bp, op.backup_sha256):
+                        op.backup_sha256 = new_b_digest
+                        changed = True
+        if changed:
+            storage.save_batch(batch)
+            migrated += 1
+    return migrated
 
 
 def _expand_template(template: str, src: Path, virtual_meta: tuple[int, float] | None = None) -> str:
@@ -237,7 +280,10 @@ def _is_already_in_rule_target(item_resolved: Path, rule: Rule, base_resolved: P
 
 
 def _is_internal_path(item: Path, data_dir_resolved: Path) -> bool:
-    if item.name.startswith(".") or is_symlink_or_junction(item):
+    try:
+        if item.name.startswith(".") or is_symlink_or_junction(item):
+            return True
+    except OSError:
         return True
     try:
         item.resolve().relative_to(data_dir_resolved)
@@ -251,11 +297,6 @@ def _lock_path_for(storage: Storage) -> Path:
 
 
 def _restore_backup_safely(op: PlannedOperation, dest: Path, force: bool = False) -> None:
-    """
-    Restore an overwrite backup to dest idempotently:
-    1. Check dest FIRST: if dest already exists and matches backup_sha256, it was already restored!
-    2. Otherwise verify backup exists and matches backup_sha256 before moving it to dest.
-    """
     if not (op.overwritten_existing and op.backup_path):
         return
 
@@ -273,6 +314,8 @@ def _restore_backup_safely(op: PlannedOperation, dest: Path, force: bool = False
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(b_path), str(dest))
+    if not dest.exists() or (not force and op.backup_sha256 and not _matches_digest(dest, op.backup_sha256)):
+        raise RuntimeError(f"Post-condition failed: restored backup at '{dest}' failed verification")
 
 
 def run_rules(
@@ -282,6 +325,7 @@ def run_rules(
     trash_dir: Path | None = None,
     backups_dir: Path | None = None,
     stability_seconds: float = DEFAULT_STABILITY_SECONDS,
+    allow_destructive: bool = False,
 ) -> ExecutionBatch:
     with execution_lock(_lock_path_for(storage)):
         return _run_rules_locked(
@@ -291,6 +335,7 @@ def run_rules(
             trash_dir=trash_dir,
             backups_dir=backups_dir,
             stability_seconds=stability_seconds,
+            allow_destructive=allow_destructive,
         )
 
 
@@ -301,6 +346,7 @@ def _run_rules_locked(
     trash_dir: Path | None = None,
     backups_dir: Path | None = None,
     stability_seconds: float = DEFAULT_STABILITY_SECONDS,
+    allow_destructive: bool = False,
 ) -> ExecutionBatch:
     data_dir_resolved = get_default_data_dir().resolve()
     if trash_dir is None:
@@ -313,6 +359,18 @@ def _run_rules_locked(
         if folder_id
         else storage.list_folders()
     )
+
+    # Centralized authorization check for destructive rules across CLI, API, Watchdog, and GUI
+    if not dry_run and not allow_destructive:
+        active_rules: list[Rule] = []
+        for fld in folders:
+            if fld.enabled:
+                active_rules.extend(r for r in storage.list_rules(fld.id) if r.enabled)
+        if has_destructive_actions(active_rules):
+            raise PermissionError(
+                "Destructive operations (trash/overwrite) require explicit authorization (allow_destructive=True)"
+            )
+
     batch_id = f"bat_{uuid.uuid4().hex[:10]}"
     timestamp = datetime.now(timezone.utc).isoformat()
     batch = ExecutionBatch(
@@ -334,7 +392,10 @@ def _run_rules_locked(
         if not folder.enabled:
             continue
         base_resolved = Path(folder.path).expanduser().resolve()
-        if not base_resolved.exists() or not base_resolved.is_dir() or is_symlink_or_junction(base_resolved):
+        try:
+            if not base_resolved.exists() or not base_resolved.is_dir() or is_symlink_or_junction(base_resolved):
+                continue
+        except OSError:
             continue
 
         rules = [r for r in storage.list_rules(folder.id) if r.enabled]
@@ -342,13 +403,34 @@ def _run_rules_locked(
             continue
 
         items = sorted(base_resolved.rglob("*") if folder.recursive else base_resolved.iterdir())
+
+        # Grouped Batch Snapshot Stability: 1 single wait for the entire folder instead of O(N) sleeps!
+        snap1: dict[Path, tuple[int, int]] = {}
+        if not dry_run and stability_seconds > 0:
+            for it in items:
+                if not _is_internal_path(it, data_dir_resolved) and it.is_file():
+                    try:
+                        st = it.stat()
+                        snap1[it] = (st.st_size, st.st_mtime_ns)
+                    except OSError:
+                        pass
+            if snap1:
+                time.sleep(stability_seconds)
+
         for item in items:
             if _is_internal_path(item, data_dir_resolved):
                 continue
             if not item.exists():
                 continue
-            if not dry_run and not _is_file_stable(item, stability_seconds):
-                continue
+
+            if not dry_run and stability_seconds > 0 and item.is_file():
+                try:
+                    st2 = item.stat()
+                    prev_sig = snap1.get(item)
+                    if prev_sig is None or (st2.st_size, st2.st_mtime_ns) != prev_sig:
+                        continue
+                except OSError:
+                    continue
 
             item_resolved = item.resolve()
             batch.total_scanned += 1
@@ -469,7 +551,7 @@ def _run_rules_locked(
                         op_index += 1
                         continue
 
-                    # --- TRANSACTIONAL EXECUTION WITH STRICT WAL & BACKUP HASH VERIFICATION ---
+                    # --- TRANSACTIONAL EXECUTION WITH TOCTOU & BACKUP HASH GUARDS ---
                     src_sha = _compute_path_digest(current_src)
                     if src_sha is None:
                         batch.operations.append(
@@ -505,13 +587,14 @@ def _run_rules_locked(
                     batch.operations.append(op)
 
                     try:
+                        orig_dest_sha: str | None = None
                         if action.collision == CollisionPolicy.OVERWRITE and final_dest.exists():
                             orig_dest_sha = _compute_path_digest(final_dest)
                             if orig_dest_sha is None:
                                 raise RuntimeError("Cannot verify original destination integrity before overwrite")
 
                             op.status = "backup_started"
-                            storage.save_batch(batch)
+                            storage.save_operation(batch, op)
 
                             b_dir = backups_dir / batch_id
                             b_dir.mkdir(parents=True, exist_ok=True)
@@ -527,13 +610,28 @@ def _run_rules_locked(
                             op.backup_sha256 = b_sha
                             op.overwritten_existing = True
                             op.status = "backup_verified"
-                            storage.save_batch(batch)
+                            storage.save_operation(batch, op)
 
                         op.status = "pending"
-                        storage.save_batch(batch)
+                        storage.save_operation(batch, op)
+
+                        # TOCTOU check: ensure source was not modified externally right before mutation
+                        if _compute_path_digest(current_src) != src_sha:
+                            op.status = "conflict"
+                            op.message = "Aborted: source modified externally before execution (TOCTOU)"
+                            batch.total_errors += 1
+                            storage.save_operation(batch, op)
+                            continue
 
                         final_dest.parent.mkdir(parents=True, exist_ok=True)
                         if op.overwritten_existing and final_dest.exists():
+                            # TOCTOU check on destination right before deleting
+                            if orig_dest_sha and _compute_path_digest(final_dest) != orig_dest_sha:
+                                op.status = "conflict"
+                                op.message = "Aborted: destination modified externally before overwrite (TOCTOU)"
+                                batch.total_errors += 1
+                                storage.save_operation(batch, op)
+                                continue
                             validate_safe_deletion_target(final_dest)
                             if final_dest.is_dir():
                                 shutil.rmtree(str(final_dest))
@@ -560,7 +658,7 @@ def _run_rules_locked(
                                     else:
                                         zf.write(current_src, current_src.name)
                                 op.dest_sha256 = _compute_path_digest(tmp_zip)
-                                storage.save_batch(batch)
+                                storage.save_operation(batch, op)
                                 os.replace(tmp_zip, final_dest)
                             finally:
                                 if tmp_zip.exists():
@@ -574,7 +672,7 @@ def _run_rules_locked(
                         op.message = str(exc)
                         batch.total_errors += 1
 
-                    storage.save_batch(batch)
+                    storage.save_operation(batch, op)
 
                 if rule.stop_on_match:
                     break
@@ -622,16 +720,19 @@ def _undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> 
         pre_status = op.status
 
         op.status = "restore_started"
-        storage.save_batch(batch)
+        storage.save_operation(batch, op)
 
         try:
+            # 1. Pending / backup interruption before move completed: verify src hash AND restore backup
             if pre_status in ("backup_started", "backup_verified", "pending", "restore_started") and src.exists() and not dest.exists():
+                if not force and op.source_sha256 and not _matches_digest(src, op.source_sha256):
+                    raise ValueError(f"Conflict: source '{src}' exists but failed integrity verification")
                 if op.overwritten_existing and op.backup_path:
                     _restore_backup_safely(op, dest, force=force)
-                if not src.exists():
-                    raise RuntimeError("Post-condition failed: source missing after pending recovery")
+                    if not dest.exists():
+                        raise RuntimeError("Post-condition failed: overwritten backup not restored")
                 op.status = "reverted"
-                op.message = "Recovered safely (source intact, backup restored if any)"
+                op.message = "Recovered safely (source verified, backup restored if any)"
                 storage.save_batch(batch)
                 continue
 
@@ -645,7 +746,7 @@ def _undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> 
                     if src.exists() and (not op.source_sha256 or _matches_digest(src, op.source_sha256)):
                         _restore_backup_safely(op, dest, force=force)
                         op.status = "reverted"
-                        op.message = "Source already restored"
+                        op.message = "Source already restored and verified"
                         storage.save_batch(batch)
                         continue
                     raise FileNotFoundError(f"Conflict: neither source '{src}' nor destination '{dest}' exists")
@@ -668,8 +769,17 @@ def _undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> 
             elif op.action_type == ActionType.COPY:
                 if dest.exists():
                     validate_safe_deletion_target(dest)
-                    if not force and op.source_sha256:
-                        if not _matches_digest(dest, op.source_sha256):
+                    # CRITICAL: Never delete the copy unless original source STILL exists and matches source_sha256!
+                    if not force:
+                        if not src.exists():
+                            raise FileNotFoundError(
+                                f"Aborted undo: original '{src}' no longer exists; keeping copy '{dest}' as sole surviving data"
+                            )
+                        if op.source_sha256 and not _matches_digest(src, op.source_sha256):
+                            raise ValueError(
+                                f"Aborted undo: original '{src}' was modified; keeping copy '{dest}'"
+                            )
+                        if op.source_sha256 and not _matches_digest(dest, op.source_sha256):
                             raise ValueError(f"Aborted undo for '{dest}': copy modified externally (SHA-256 mismatch)")
                     if dest.is_dir():
                         shutil.rmtree(dest)
@@ -681,6 +791,16 @@ def _undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> 
             elif op.action_type == ActionType.ARCHIVE_ZIP:
                 if dest.exists():
                     validate_safe_deletion_target(dest)
+                    # CRITICAL: Never delete the ZIP unless original source exists and matches source_sha256 AND ZIP matches dest_sha256!
+                    if not force:
+                        if not src.exists():
+                            raise FileNotFoundError(
+                                f"Aborted undo: original '{src}' no longer exists; keeping archive '{dest}' as sole surviving data"
+                            )
+                        if op.source_sha256 and not _matches_digest(src, op.source_sha256):
+                            raise ValueError(
+                                f"Aborted undo: original '{src}' was modified; keeping archive '{dest}'"
+                            )
                     if not op.dest_sha256:
                         raise ValueError(f"Refused deletion of '{dest}': unknown ZIP identity (missing dest_sha256)")
                     if not force and not _matches_digest(dest, op.dest_sha256):

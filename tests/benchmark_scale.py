@@ -1,4 +1,4 @@
-"""Hardware-dependent scale benchmark (separated from deterministic CI functional tests)."""
+"""Hardware-dependent scale benchmarks (Dry-Run AND Real Execution with 2,000 files)."""
 import tempfile
 import time
 import unittest
@@ -10,7 +10,7 @@ from siftflow.core.storage import Storage
 
 
 class BenchmarkSiftFlowScale(unittest.TestCase):
-    def test_dry_run_2000_files_benchmark(self):
+    def test_2000_files_dry_run_and_real_execution(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             watch_dir = base / "Big"
@@ -22,17 +22,25 @@ class BenchmarkSiftFlowScale(unittest.TestCase):
             folder = st.upsert_folder(WatchFolder(name="Big", path=str(watch_dir)))
             st.upsert_rule(
                 Rule(
-                    name="Dry Scan 2000",
+                    name="Move 2000 Logs",
                     folder_id=folder.id,
                     conditions=[Condition(type=ConditionType.EXTENSION, value="log")],
                     actions=[Action(type=ActionType.MOVE, target="Logs")],
                 )
             )
+
             t0 = time.monotonic()
-            batch = run_rules(st, folder_id=folder.id, dry_run=True)
-            elapsed = time.monotonic() - t0
-            print(f"\n[Benchmark] 2000-file dry-run completed in {elapsed:.3f}s")
-            self.assertEqual(batch.total_matched, 2000)
+            dry = run_rules(st, folder_id=folder.id, dry_run=True)
+            dry_elapsed = time.monotonic() - t0
+
+            t1 = time.monotonic()
+            real = run_rules(st, folder_id=folder.id, dry_run=False, stability_seconds=0.10)
+            real_elapsed = time.monotonic() - t1
+
+            print(f"\n[Benchmark] 2000-file Dry-Run: {dry_elapsed:.3f}s | Real Execution (with 0.10s grouped stability): {real_elapsed:.3f}s")
+            self.assertEqual(dry.total_matched, 2000)
+            self.assertEqual(real.total_executed, 2000)
+            self.assertEqual(len(list((watch_dir / "Logs").glob("*.log"))), 2000)
 
 
 if __name__ == "__main__":

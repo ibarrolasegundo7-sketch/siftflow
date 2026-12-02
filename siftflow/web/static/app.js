@@ -257,7 +257,7 @@ async function runEngine(dryRun) {
     }
   }
   try {
-    const batch = await api("/api/execute", { method: "POST", body: JSON.stringify({ dry_run: dryRun, stability_seconds: parseFloat(document.getElementById("stability-seconds")?.value || "0.25") }) });
+    const batch = await api("/api/execute", { method: "POST", body: JSON.stringify({ dry_run: dryRun, stability_seconds: parseFloat(document.getElementById("stability-seconds")?.value || "0.25"), allow_destructive: !dryRun && state.rules.some((r) => r.enabled && r.actions.some((a) => a.type === "trash" || a.collision === "overwrite")) }) });
     if (dryRun) {
       switchTab("simulator");
       document.getElementById("sim-summary").textContent = `Scanned: ${batch.total_scanned} · Matched: ${batch.total_matched} · Operations: ${batch.operations.length}`;
@@ -304,8 +304,12 @@ async function installPreset(presetId) {
 }
 async function undoBatch(batchId) {
   try {
-    await api(`/api/undo/${encodeURIComponent(batchId)}`, { method: "POST" });
-    toast(`Reverted ${batchId}`);
+    const res = await api(`/api/undo/${encodeURIComponent(batchId)}`, { method: "POST" });
+    if (res.state === "reverted") {
+      toast(`Reverted ${batchId}`);
+    } else {
+      toast(`Warning: ${batchId} ended in state '${res.state}'. Check History.`);
+    }
   } catch (e) {
     toast(e.message);
   }
@@ -333,7 +337,8 @@ document.getElementById("btn-autostart").addEventListener("click", async () => {
 
 document.getElementById("btn-recover").addEventListener("click", async () => {
   const res = await api("/api/recovery", { method: "POST" });
-  toast(`Recovered ${res.recovered_count} batch(es)`);
+  const hasWarn = (res.batches || []).some((b) => b.state !== "reverted");
+  toast(hasWarn ? `Recovery completed with conflicts/partial items (${res.recovered_count})` : `Recovered ${res.recovered_count} batch(es)`);
   refreshAll();
 });
 

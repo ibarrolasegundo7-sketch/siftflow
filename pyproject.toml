@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "siftflow"
-version = "1.2.0b2"
+version = "1.2.0b3"
 description = "Local-first, cross-platform visual file & folder automation engine with dry-run simulation, crash recovery, and rollback."
 readme = "README.md"
 license = {text = "MIT"}

@@ -32,12 +32,14 @@ class FolderWatcher:
         interval_seconds: float = 1.5,
         debounce_seconds: float = 0.5,
         stability_seconds: float = 0.25,
+        allow_destructive: bool = False,
         on_batch: Callable[[ExecutionBatch], None] | None = None,
     ) -> None:
         self.storage = storage
         self.interval_seconds = interval_seconds
         self.debounce_seconds = debounce_seconds
         self.stability_seconds = stability_seconds
+        self.allow_destructive = allow_destructive
         self.on_batch = on_batch
         self._stop_event = threading.Event()
         self._paused = threading.Event()
@@ -115,6 +117,7 @@ class FolderWatcher:
                 folder_id=folder_id,
                 dry_run=False,
                 stability_seconds=self.stability_seconds,
+                allow_destructive=self.allow_destructive,
             )
             self._record_self_paths(batch)
             if batch.operations and self.on_batch:
@@ -183,6 +186,7 @@ class FolderWatcher:
                     folder_id=folder.id,
                     dry_run=False,
                     stability_seconds=self.stability_seconds,
+                    allow_destructive=self.allow_destructive,
                 )
                 self._record_self_paths(batch)
                 self._snapshots[folder.id] = self._scan_snapshot(fpath, folder.recursive)

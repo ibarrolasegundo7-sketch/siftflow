@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 from siftflow.autostart import is_autostart_enabled, set_autostart
 import errno
 import multiprocessing
-from siftflow.core.executor import DEFAULT_STABILITY_SECONDS, _compute_path_digest, _restore_backup_safely, _sha256_single_file, recover_interrupted_batches, run_rules, undo_batch
+from siftflow import __version__
+from siftflow.core.executor import DEFAULT_STABILITY_SECONDS, _compute_path_digest, _legacy_v11_dir_digest, _restore_backup_safely, _sha256_single_file, migrate_legacy_batches, recover_interrupted_batches, run_rules, undo_batch
 from siftflow.core.security import validate_watch_path
 from siftflow.core.i18n import t
 from siftflow.core.locking import execution_lock
@@ -151,7 +152,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             return real_move(src, dst)
 
         with patch("siftflow.core.executor.shutil.move", side_effect=spy_move):
-            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
         self.assertEqual(wal_seen, [True])
         self.assertEqual(batch.state, "completed")
@@ -179,7 +180,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         src.write_bytes(b"NEW_DATA")
         with patch("siftflow.core.executor.shutil.move", side_effect=SystemExit("CRASH_BEFORE_MOVE")):
             with self.assertRaises(SystemExit):
-                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         # Verify state is genuinely 'in_progress' in SQLite without manual mutation
         self.assertEqual(self.storage.list_interrupted_batches()[0].operations[0].status, "pending")
         rec1 = recover_interrupted_batches(self.storage, auto_rollback=True)
@@ -191,7 +192,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         # Original src STILL exists, dest was deleted, backup exists -> MUST restore backup to dest!
         with patch("siftflow.core.executor.shutil.move", side_effect=SystemExit("CRASH_AFTER_DEST_UNLINK")):
             with self.assertRaises(SystemExit):
-                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertTrue(src.exists())
         self.assertFalse(existing.exists())
         rec2 = recover_interrupted_batches(self.storage, auto_rollback=True)
@@ -208,7 +209,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
 
         with patch("siftflow.core.executor.shutil.move", side_effect=crash_after_move):
             with self.assertRaises(SystemExit):
-                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         rec3 = recover_interrupted_batches(self.storage, auto_rollback=True)
         self.assertEqual(rec3[0].state, "reverted")
         self.assertEqual(src.read_bytes(), b"NEW_DATA")
@@ -229,7 +230,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Sorted")],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
         # Externally modify a.txt at destination
         dest_a = self.watch_dir / "Sorted" / "a.txt"
@@ -263,7 +264,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         b_path = Path(batch.operations[0].backup_path)
         # Corrupt backup bytes
         b_path.write_bytes(b"CORRUPTED_BYTES")
@@ -291,7 +292,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         )
 
         dry = run_rules(self.storage, folder_id=folder.id, dry_run=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
-        real = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        real = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
         dry_sig = [(o.rule_name, o.action_type, o.source_path, o.destination_path) for o in dry.operations]
         real_sig = [(o.rule_name, o.action_type, o.source_path, o.destination_path) for o in real.operations]
@@ -313,14 +314,14 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             )
         )
         # Symlink must be ignored
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(batch.total_scanned, 0)
         self.assertTrue(outside.exists())
 
         # Traversal on real file must error safely
         real_txt = self.watch_dir / "normal.txt"
         real_txt.write_text("ok", encoding="utf-8")
-        batch2 = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch2 = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(batch2.operations[0].status, "rejected")
         self.assertIn("escapes", batch2.operations[0].message)
 
@@ -409,7 +410,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Target", collision=CollisionPolicy.OVERWRITE)],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(batch.total_executed, 1)
         self.assertIsNotNone(batch.operations[0].source_sha256)
         self.assertIsNotNone(batch.operations[0].backup_sha256)
@@ -444,7 +445,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         b_path = Path(batch.operations[0].backup_path)
         self.assertTrue(b_path.exists())
 
@@ -531,7 +532,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.COPY, target="../../outside")],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(batch.operations[0].status, "rejected")
         self.assertEqual(batch.operations[0].destination_path, "")
 
@@ -557,7 +558,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Out")],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         # Externally delete destination so BOTH src and dest are missing
         Path(batch.operations[0].destination_path).unlink()
         self.assertFalse(src.exists())
@@ -637,7 +638,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Out")],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
         real_move = shutil.move
         def crash_during_undo(s, d):
@@ -740,12 +741,12 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             )
         )
         with patch("siftflow.core.executor.shutil.move", side_effect=OSError(errno.ENOSPC, "No space left on device")):
-            b_enospc = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+            b_enospc = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(b_enospc.total_errors, 1)
         self.assertTrue((self.watch_dir / "a.txt").exists())
 
         with patch("siftflow.core.executor.shutil.move", side_effect=PermissionError(errno.EACCES, "Permission denied")):
-            b_perm = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+            b_perm = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(b_perm.total_errors, 1)
 
         # Ordered watcher shutdown during active run
@@ -816,7 +817,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             return real_digest(p)
 
         with patch("siftflow.core.executor._compute_path_digest", side_effect=corrupt_backup_digest):
-            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(batch.operations[0].status, "error")
         self.assertIn("Backup verification failed", batch.operations[0].message)
         # Original destination MUST NOT have been deleted!
@@ -894,7 +895,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
             )
         )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
         real_move = shutil.move
         calls = {"n": 0}
@@ -914,6 +915,179 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertTrue(rec[0].reverted)
         self.assertEqual(src.read_text(encoding="utf-8"), "NEW_FILE")
         self.assertEqual(existing.read_text(encoding="utf-8"), "OLD_BACKUP")
+
+    def test_crit_1_copy_and_zip_undo_preserves_sole_surviving_copy(self):
+        src_copy = self.watch_dir / "sole_copy.txt"
+        src_copy.write_text("IMPORTANT_DATA", encoding="utf-8")
+        src_zip = self.watch_dir / "sole_zip.txt"
+        src_zip.write_text("ZIP_DATA", encoding="utf-8")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Copy TXT",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.NAME_CONTAINS, value="sole_copy")],
+                actions=[Action(type=ActionType.COPY, target="Copies")],
+            )
+        )
+        self.storage.upsert_rule(
+            Rule(
+                name="Zip TXT",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.NAME_CONTAINS, value="sole_zip")],
+                actions=[Action(type=ActionType.ARCHIVE_ZIP, target="Zips")],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        copy_dest = self.watch_dir / "Copies" / "sole_copy.txt"
+        zip_dest = self.watch_dir / "Zips" / "sole_zip.zip"
+        self.assertTrue(copy_dest.exists() and zip_dest.exists())
+
+        # Case A: Original copy source deleted, original zip source modified
+        src_copy.unlink()
+        src_zip.write_text("MODIFIED_ORIGINAL", encoding="utf-8")
+
+        res = undo_batch(self.storage, batch.batch_id)
+        self.assertEqual(res.state, "conflict")
+        self.assertFalse(res.reverted)
+        # BOTH sole surviving copies MUST remain intact!
+        self.assertTrue(copy_dest.exists())
+        self.assertEqual(copy_dest.read_text(encoding="utf-8"), "IMPORTANT_DATA")
+        self.assertTrue(zip_dest.exists())
+
+    def test_crit_4_centralized_destructive_authorization(self):
+        (self.watch_dir / "old.tmp").write_text("x", encoding="utf-8")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Trash TMP",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="tmp")],
+                actions=[Action(type=ActionType.TRASH)],
+            )
+        )
+        # Engine blocks destructive execution without allow_destructive=True
+        with self.assertRaises(PermissionError):
+            run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, allow_destructive=False)
+
+        # API blocks without allow_destructive=true
+        tok = "auth_tok_1234567890"
+        client = TestClient(create_app(db_path=self.db_path, api_token=tok))
+        r = client.post("/api/execute", json={"folder_id": folder.id, "dry_run": False, "stability_seconds": 0.0, "allow_destructive": False}, headers={"X-SiftFlow-Token": tok})
+        self.assertEqual(r.status_code, 400)
+
+        # CLI blocks without --yes
+        import subprocess
+        cli_res = subprocess.run(
+            [sys.executable, "-m", "siftflow.cli", "--db", str(self.db_path), "run", "--stability-seconds", "0"],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(cli_res.returncode, 0)
+
+    def test_crit_5_toctou_external_change_before_destructive_op(self):
+        out_dir = self.watch_dir / "Out"
+        out_dir.mkdir()
+        existing = out_dir / "race.txt"
+        existing.write_text("ORIG_DEST", encoding="utf-8")
+        src = self.watch_dir / "race.txt"
+        src.write_text("SRC_DATA", encoding="utf-8")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Overwrite",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
+            )
+        )
+        # Simulate external modification of 'src' during backup creation (right before TOCTOU check)
+        real_copy2 = shutil.copy2
+        def tamper_src(s, d):
+            res = real_copy2(s, d)
+            src.write_text("TAMPERED_MID_FLIGHT", encoding="utf-8")
+            return res
+
+        with patch("siftflow.core.executor.shutil.copy2", side_effect=tamper_src):
+            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, allow_destructive=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+
+        # Destination was NOT overwritten with tampered file; original dest remains!
+        self.assertTrue(existing.exists())
+        self.assertEqual(existing.read_text(encoding="utf-8"), "ORIG_DEST")
+
+    def test_high_1_cli_undo_conflict_exits_nonzero(self):
+        import subprocess
+        src = self.watch_dir / "cli_conf.txt"
+        src.write_text("DATA", encoding="utf-8")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Copy",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.COPY, target="Copies")],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0)
+        src.unlink()
+        res = subprocess.run(
+            [sys.executable, "-m", "siftflow.cli", "--db", str(self.db_path), "undo", batch.batch_id],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("conflict", res.stdout.lower())
+
+    def test_high_2_3_system_subdirs_and_nonexistent_folder_creation(self):
+        if os.name != "nt":
+            with self.assertRaises(ValueError):
+                validate_watch_path("/etc/ssh")
+        new_valid = self.base / "brand_new_watch_folder"
+        resolved = validate_watch_path(str(new_valid))
+        self.assertEqual(resolved, new_valid.resolve())
+
+    def test_high_4_5_legacy_dir_migration_and_export_version(self):
+        out_dir = self.watch_dir / "Out"
+        moved_dir = out_dir / "legacy_bundle"
+        moved_dir.mkdir(parents=True)
+        (moved_dir / "file.txt").write_text("LEGACY_DIR", encoding="utf-8")
+        legacy_hash = _legacy_v11_dir_digest(moved_dir)
+        src_dir = self.watch_dir / "legacy_bundle"
+
+        legacy_batch = ExecutionBatch(
+            batch_id="bat_legacy_dir_v11",
+            timestamp="2026-12-01T10:00:00Z",
+            dry_run=False,
+            state="completed",
+            total_executed=1,
+            operations=[
+                PlannedOperation(
+                    op_index=0,
+                    rule_id="r1",
+                    rule_name="Legacy Dir",
+                    source_path=str(src_dir),
+                    destination_path=str(moved_dir),
+                    action_type=ActionType.MOVE,
+                    size_bytes=10,
+                    status="executed",
+                    source_sha256=legacy_hash,
+                )
+            ],
+        )
+        self.storage.save_batch(legacy_batch)
+        migrated_count = migrate_legacy_batches(self.storage)
+        self.assertEqual(migrated_count, 1)
+        upgraded = self.storage.get_batch("bat_legacy_dir_v11")
+        self.assertEqual(upgraded.operations[0].source_sha256, _compute_path_digest(moved_dir))
+
+        res = undo_batch(self.storage, "bat_legacy_dir_v11")
+        self.assertEqual(res.state, "reverted")
+        self.assertTrue(src_dir.exists())
+
+        exported = self.storage.export_config()
+        self.assertEqual(exported["version"], __version__)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

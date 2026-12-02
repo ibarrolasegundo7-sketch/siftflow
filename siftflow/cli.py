@@ -15,7 +15,7 @@ from .core.executor import DEFAULT_STABILITY_SECONDS, recover_interrupted_batche
 from .core.i18n import t
 from .core.models import ImportConfigPayload
 from .core.presets import PRESET_CATALOG
-from .core.security import has_destructive_actions, validate_import_payload
+from .core.security import validate_import_payload
 from .core.storage import Storage
 from .core.watcher import FolderWatcher
 from .desktop import main as desktop_main
@@ -38,18 +38,18 @@ def cmd_gui(_: argparse.Namespace) -> None:
 
 def cmd_run(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
-    if not args.dry_run and not args.yes:
-        rules = [r for r in storage.list_rules(folder_id=args.folder_id) if r.enabled]
-        if has_destructive_actions(rules):
-            console.print("[red]Error:[/] Active rules contain destructive actions (trash/overwrite). Pass --yes to confirm.")
-            sys.exit(2)
+    try:
+        batch = run_rules(
+            storage,
+            folder_id=args.folder_id,
+            dry_run=args.dry_run,
+            stability_seconds=max(0.0, args.stability_seconds),
+            allow_destructive=args.yes,
+        )
+    except PermissionError as exc:
+        console.print(f"[red]Error:[/] {exc} (pass --yes to confirm)")
+        sys.exit(2)
 
-    batch = run_rules(
-        storage,
-        folder_id=args.folder_id,
-        dry_run=args.dry_run,
-        stability_seconds=max(0.0, args.stability_seconds),
-    )
     mode = f"[yellow]{t('dry_run', args.lang)}[/]" if batch.dry_run else f"[green]{t('executed', args.lang)}[/]"
     console.print(
         f"{mode} Batch [bold]{batch.batch_id}[/] — Scanned: {batch.total_scanned}, "
@@ -77,6 +77,7 @@ def cmd_watch(args: argparse.Namespace) -> None:
         storage,
         interval_seconds=args.interval,
         stability_seconds=max(0.0, args.stability_seconds),
+        allow_destructive=args.yes,
         on_batch=_on_batch,
     )
     console.print(f"[bold green]{t('watcher_start', args.lang, backend=watcher.backend_name, interval=args.interval)}[/]")
@@ -90,20 +91,37 @@ def cmd_watch(args: argparse.Namespace) -> None:
 def cmd_undo(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
     try:
-        batch = undo_batch(storage, args.batch_id)
-        console.print(f"[green]{t('reverted', args.lang, batch_id=batch.batch_id)}[/]")
+        batch = undo_batch(storage, args.batch_id, force=args.force)
     except ValueError as exc:
         console.print(f"[red]Error:[/] {exc}")
+        sys.exit(1)
+
+    if batch.state == "reverted":
+        console.print(f"[green]{t('reverted', args.lang, batch_id=batch.batch_id)}[/]")
+    else:
+        console.print(
+            f"[red]Warning:[/] Batch {batch.batch_id} ended in state '[bold]{batch.state}[/]' "
+            f"(errors/conflicts: {batch.total_errors})."
+        )
+        for op in batch.operations:
+            if op.status in ("conflict", "error"):
+                console.print(f"  - [{op.status}] {op.source_path}: {op.message}")
         sys.exit(1)
 
 
 def cmd_recover(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
     recovered = recover_interrupted_batches(storage, auto_rollback=True)
-    if recovered:
-        console.print(f"[green]{t('recovered', args.lang, count=len(recovered))}[/]")
-    else:
+    if not recovered:
         console.print(f"[cyan]{t('no_interrupted', args.lang)}[/]")
+        return
+    issues = [b for b in recovered if b.state != "reverted"]
+    if issues:
+        console.print(
+            f"[yellow]Recovered {len(recovered)} batch(es), {len(issues)} with conflicts or partial state.[/]"
+        )
+        sys.exit(1)
+    console.print(f"[green]{t('recovered', args.lang, count=len(recovered))}[/]")
 
 
 def cmd_autostart(args: argparse.Namespace) -> None:
@@ -143,7 +161,7 @@ def cmd_import(args: argparse.Namespace) -> None:
     payload = ImportConfigPayload(**raw)
     try:
         validate_import_payload(payload)
-    except ValueError as exc:
+    except (ValueError, PermissionError) as exc:
         console.print(f"[red]Error:[/] {exc}")
         sys.exit(2)
     res = storage.import_config(payload.model_dump() if hasattr(payload, "model_dump") else payload.dict())
@@ -175,10 +193,12 @@ def main() -> None:
     p_watch = sub.add_parser("watch", help="Watch folders continuously")
     p_watch.add_argument("--interval", type=float, default=1.5)
     p_watch.add_argument("--stability-seconds", type=float, default=DEFAULT_STABILITY_SECONDS)
+    p_watch.add_argument("--yes", action="store_true", help="Allow destructive rules during watch")
     p_watch.set_defaults(func=cmd_watch)
 
     p_undo = sub.add_parser("undo", help="Revert an executed batch")
     p_undo.add_argument("batch_id")
+    p_undo.add_argument("--force", action="store_true", help="Force undo despite external changes")
     p_undo.set_defaults(func=cmd_undo)
 
     p_rec = sub.add_parser("recover", help="Recover or rollback interrupted batches")

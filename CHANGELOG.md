@@ -1,3 +1,12 @@
+## [1.2.0-beta.3] - 2026-12-02 (Draft Beta)
+### Critical Integrity & Performance Fixes
+- **Sole-Copy Protection (`COPY` & `ARCHIVE_ZIP` Undo):** `undo_batch()` refuses to delete a copy or ZIP archive if the original `source_path` is missing or fails `source_sha256` verification, preserving the sole surviving copy and marking `conflict`.
+- **Grouped Batch Snapshot Stability:** Replaced per-file sequential `time.sleep(0.25)` with a single grouped snapshot wait per folder, cutting 2,000-file real execution from >8 min to **1.874s**.
+- **O(1) WAL Operation Persistence:** Added `batch_operations` table in SQLite (`save_operation`) eliminating `O(N^2)` JSON re-serialization on large batches.
+- **TOCTOU Pre-Mutation Verification:** Re-verifies source and destination integrity immediately before destructive operations (`move`/`unlink`/`rmtree`).
+- **Centralized Destructive Authorization:** `run_rules(..., allow_destructive=False)` enforces explicit authorization uniformly across engine, API, CLI (`--yes`), Watchdog, and Web UI.
+- **System Subdirectories, Nonexistent Paths, Legacy Dir Migration & Export Version:** Protected system subdirectories (`/etc/ssh`, `C:\Windows\...`), distinguished `FileNotFoundError` from symlinks, added `migrate_legacy_batches()` for v1.1 directory hashes, and fixed `export_config()` version.
+
 ## [1.2.0-beta.2] - 2026-12-02 (Draft Beta)
 ### Fixed
 - **Internal data-dir watch guard (`security.py`):** Fixed `validate_watch_path()` catching its own `ValueError` when checking `~/.siftflow`.

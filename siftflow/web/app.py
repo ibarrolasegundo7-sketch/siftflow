@@ -26,6 +26,7 @@ class RunRequest(BaseModel):
     folder_id: str | None = None
     dry_run: bool = True
     stability_seconds: float = 0.25
+    allow_destructive: bool = False
 
 
 class PresetInstallRequest(BaseModel):
@@ -120,7 +121,7 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     def upsert_folder(folder: WatchFolder) -> WatchFolder:
         try:
             validated = validate_watch_path(folder.path)
-        except ValueError as exc:
+        except (ValueError, PermissionError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         if not validated.exists():
             try:
@@ -155,7 +156,16 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     # --- Execution, Undo & Recovery ---
     @app.post("/api/execute", dependencies=[Depends(require_token)])
     def execute(req: RunRequest):
-        return run_rules(storage, folder_id=req.folder_id, dry_run=req.dry_run, stability_seconds=max(0.0, req.stability_seconds))
+        try:
+            return run_rules(
+                storage,
+                folder_id=req.folder_id,
+                dry_run=req.dry_run,
+                stability_seconds=max(0.0, req.stability_seconds),
+                allow_destructive=req.allow_destructive,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/history", dependencies=[Depends(require_token)])
     def history(limit: int = 30):
@@ -165,7 +175,7 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     def undo(batch_id: str):
         try:
             return undo_batch(storage, batch_id)
-        except ValueError as exc:
+        except (ValueError, PermissionError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/recovery", dependencies=[Depends(require_token)])
@@ -214,7 +224,7 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     def import_config(payload: ImportConfigPayload) -> dict[str, int]:
         try:
             validate_import_payload(payload)
-        except ValueError as exc:
+        except (ValueError, PermissionError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return storage.import_config(_to_dict(payload))
 

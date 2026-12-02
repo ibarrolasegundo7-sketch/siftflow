@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from .. import __version__
 from .models import ExecutionBatch, PlannedOperation, Rule, WatchFolder
 
 
@@ -68,6 +69,12 @@ class Storage:
                     priority INTEGER NOT NULL DEFAULT 100,
                     stop_on_match INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS batch_operations (
+                    batch_id TEXT NOT NULL,
+                    op_index INTEGER NOT NULL,
+                    op_json TEXT NOT NULL,
+                    PRIMARY KEY (batch_id, op_index)
                 );
                 CREATE TABLE IF NOT EXISTS batches (
                     batch_id TEXT PRIMARY KEY,
@@ -241,9 +248,51 @@ class Storage:
         return cur.rowcount > 0
 
     # --- Batches, Journal & History ---
+
+    def save_operation(self, batch: ExecutionBatch, op: PlannedOperation) -> None:
+        """O(1) WAL persistence for a single operation transition."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO batch_operations (batch_id, op_index, op_json) VALUES (?, ?, ?)",
+                (batch.batch_id, op.op_index, json.dumps(_to_dict(op))),
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO batches
+                (batch_id, timestamp, dry_run, folder_id, state, total_scanned, total_matched, total_executed, total_errors, reverted, operations_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]')
+                """,
+                (
+                    batch.batch_id,
+                    batch.timestamp,
+                    int(batch.dry_run),
+                    batch.folder_id,
+                    batch.state,
+                    batch.total_scanned,
+                    batch.total_matched,
+                    batch.total_executed,
+                    batch.total_errors,
+                    int(batch.reverted),
+                ),
+            )
+
+    def _load_ops(self, conn: sqlite3.Connection, row: sqlite3.Row) -> list[PlannedOperation]:
+        op_rows = conn.execute(
+            "SELECT op_json FROM batch_operations WHERE batch_id = ? ORDER BY op_index ASC",
+            (row["batch_id"],),
+        ).fetchall()
+        if op_rows:
+            return [PlannedOperation(**json.loads(r["op_json"])) for r in op_rows]
+        return [PlannedOperation(**o) for o in json.loads(row["operations_json"])]
+
     def save_batch(self, batch: ExecutionBatch) -> None:
         ops_json = json.dumps([_to_dict(op) for op in batch.operations])
         with self._connect() as conn:
+            for op in batch.operations:
+                conn.execute(
+                    "INSERT OR REPLACE INTO batch_operations (batch_id, op_index, op_json) VALUES (?, ?, ?)",
+                    (batch.batch_id, op.op_index, json.dumps(_to_dict(op))),
+                )
             conn.execute(
                 """
                 INSERT OR REPLACE INTO batches
@@ -270,8 +319,51 @@ class Storage:
             rows = conn.execute(
                 "SELECT * FROM batches ORDER BY timestamp DESC LIMIT ?", (limit,)
             ).fetchall()
-        return [
-            ExecutionBatch(
+            return [
+                ExecutionBatch(
+                    batch_id=r["batch_id"],
+                    timestamp=r["timestamp"],
+                    dry_run=bool(r["dry_run"]),
+                    folder_id=r["folder_id"],
+                    state=r["state"] if "state" in r.keys() else "completed",
+                    total_scanned=r["total_scanned"],
+                    total_matched=r["total_matched"],
+                    total_executed=r["total_executed"],
+                    total_errors=r["total_errors"],
+                    reverted=bool(r["reverted"]),
+                    operations=self._load_ops(conn, r),
+                )
+                for r in rows
+            ]
+
+    def list_interrupted_batches(self) -> list[ExecutionBatch]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM batches WHERE state IN ('in_progress', 'interrupted', 'restoring') ORDER BY timestamp DESC"
+            ).fetchall()
+            return [
+                ExecutionBatch(
+                    batch_id=r["batch_id"],
+                    timestamp=r["timestamp"],
+                    dry_run=bool(r["dry_run"]),
+                    folder_id=r["folder_id"],
+                    state=r["state"],
+                    total_scanned=r["total_scanned"],
+                    total_matched=r["total_matched"],
+                    total_executed=r["total_executed"],
+                    total_errors=r["total_errors"],
+                    reverted=bool(r["reverted"]),
+                    operations=self._load_ops(conn, r),
+                )
+                for r in rows
+            ]
+
+    def get_batch(self, batch_id: str) -> ExecutionBatch | None:
+        with self._connect() as conn:
+            r = conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+            if not r:
+                return None
+            return ExecutionBatch(
                 batch_id=r["batch_id"],
                 timestamp=r["timestamp"],
                 dry_run=bool(r["dry_run"]),
@@ -282,55 +374,12 @@ class Storage:
                 total_executed=r["total_executed"],
                 total_errors=r["total_errors"],
                 reverted=bool(r["reverted"]),
-                operations=[PlannedOperation(**o) for o in json.loads(r["operations_json"])],
+                operations=self._load_ops(conn, r),
             )
-            for r in rows
-        ]
-
-    def list_interrupted_batches(self) -> list[ExecutionBatch]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM batches WHERE state IN ('in_progress', 'interrupted', 'restoring') ORDER BY timestamp DESC"
-            ).fetchall()
-        return [
-            ExecutionBatch(
-                batch_id=r["batch_id"],
-                timestamp=r["timestamp"],
-                dry_run=bool(r["dry_run"]),
-                folder_id=r["folder_id"],
-                state=r["state"],
-                total_scanned=r["total_scanned"],
-                total_matched=r["total_matched"],
-                total_executed=r["total_executed"],
-                total_errors=r["total_errors"],
-                reverted=bool(r["reverted"]),
-                operations=[PlannedOperation(**o) for o in json.loads(r["operations_json"])],
-            )
-            for r in rows
-        ]
-
-    def get_batch(self, batch_id: str) -> ExecutionBatch | None:
-        with self._connect() as conn:
-            r = conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
-        if not r:
-            return None
-        return ExecutionBatch(
-            batch_id=r["batch_id"],
-            timestamp=r["timestamp"],
-            dry_run=bool(r["dry_run"]),
-            folder_id=r["folder_id"],
-            state=r["state"] if "state" in r.keys() else "completed",
-            total_scanned=r["total_scanned"],
-            total_matched=r["total_matched"],
-            total_executed=r["total_executed"],
-            total_errors=r["total_errors"],
-            reverted=bool(r["reverted"]),
-            operations=[PlannedOperation(**o) for o in json.loads(r["operations_json"])],
-        )
 
     def export_config(self) -> dict[str, Any]:
         return {
-            "version": "1.1.0",
+            "version": __version__,
             "folders": [_to_dict(f) for f in self.list_folders()],
             "rules": [_to_dict(r) for r in self.list_rules()],
         }
