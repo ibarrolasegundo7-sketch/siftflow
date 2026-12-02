@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "siftflow"
+version = "1.0.0"
+description = "Local-first, cross-platform visual file & folder automation engine with dry-run simulation and rollback."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "SiftFlow Contributors"}
+]
+keywords = ["automation", "file-management", "hazel-alternative", "local-first", "cli", "productivity"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "fastapi>=0.100.0",
+    "uvicorn>=0.23.0",
+    "pydantic>=1.10.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+siftflow = "siftflow.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["siftflow*"]
+
+[tool.setuptools.package-data]
+siftflow = ["web/static/*"]

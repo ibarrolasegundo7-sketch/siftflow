@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .models import ExecutionBatch, PlannedOperation, Rule, WatchFolder
+
+
+def get_default_data_dir() -> Path:
+    return Path.home() / ".siftflow"
+
+
+class Storage:
+    def __init__(self, db_path: Path | str | None = None) -> None:
+        if db_path is None:
+            data_dir = get_default_data_dir()
+            data_dir.mkdir(parents=True, exist_ok=True)
+            self.db_path = data_dir / "siftflow.db"
+        else:
+            self.db_path = Path(db_path)
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS folders (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    recursive INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS rules (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    folder_id TEXT NOT NULL,
+                    match_mode TEXT NOT NULL,
+                    conditions_json TEXT NOT NULL,
+                    actions_json TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 100,
+                    stop_on_match INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS batches (
+                    batch_id TEXT PRIMARY KEY,
+                    timestamp TEXT NOT NULL,
+                    dry_run INTEGER NOT NULL,
+                    folder_id TEXT,
+                    total_scanned INTEGER NOT NULL,
+                    total_matched INTEGER NOT NULL,
+                    total_executed INTEGER NOT NULL,
+                    total_errors INTEGER NOT NULL,
+                    reverted INTEGER NOT NULL DEFAULT 0,
+                    operations_json TEXT NOT NULL
+                );
+                """
+            )
+
+    # --- Folders ---
+    def list_folders(self) -> list[WatchFolder]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM folders ORDER BY created_at ASC").fetchall()
+        return [
+            WatchFolder(
+                id=r["id"],
+                name=r["name"],
+                path=r["path"],
+                recursive=bool(r["recursive"]),
+                enabled=bool(r["enabled"]),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    def get_folder(self, folder_id: str) -> WatchFolder | None:
+        with self._connect() as conn:
+            r = conn.execute("SELECT * FROM folders WHERE id = ?", (folder_id,)).fetchone()
+        if not r:
+            return None
+        return WatchFolder(
+            id=r["id"],
+            name=r["name"],
+            path=r["path"],
+            recursive=bool(r["recursive"]),
+            enabled=bool(r["enabled"]),
+            created_at=r["created_at"],
+        )
+
+    def upsert_folder(self, folder: WatchFolder) -> WatchFolder:
+        if not folder.id:
+            folder.id = f"fld_{uuid.uuid4().hex[:8]}"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO folders (id, name, path, recursive, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    path=excluded.path,
+                    recursive=excluded.recursive,
+                    enabled=excluded.enabled
+                """,
+                (
+                    folder.id,
+                    folder.name,
+                    str(Path(folder.path).expanduser()),
+                    int(folder.recursive),
+                    int(folder.enabled),
+                    folder.created_at,
+                ),
+            )
+        return folder
+
+    def delete_folder(self, folder_id: str) -> bool:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM rules WHERE folder_id = ?", (folder_id,))
+            cur = conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
+        return cur.rowcount > 0
+
+    # --- Rules ---
+    def list_rules(self, folder_id: str | None = None) -> list[Rule]:
+        with self._connect() as conn:
+            if folder_id:
+                rows = conn.execute(
+                    "SELECT * FROM rules WHERE folder_id = ? ORDER BY priority ASC, created_at ASC",
+                    (folder_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM rules ORDER BY priority ASC, created_at ASC"
+                ).fetchall()
+        return [
+            Rule(
+                id=r["id"],
+                name=r["name"],
+                description=r["description"],
+                enabled=bool(r["enabled"]),
+                folder_id=r["folder_id"],
+                match_mode=r["match_mode"],
+                conditions=json.loads(r["conditions_json"]),
+                actions=json.loads(r["actions_json"]),
+                priority=r["priority"],
+                stop_on_match=bool(r["stop_on_match"]),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    def get_rule(self, rule_id: str) -> Rule | None:
+        with self._connect() as conn:
+            r = conn.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
+        if not r:
+            return None
+        return Rule(
+            id=r["id"],
+            name=r["name"],
+            description=r["description"],
+            enabled=bool(r["enabled"]),
+            folder_id=r["folder_id"],
+            match_mode=r["match_mode"],
+            conditions=json.loads(r["conditions_json"]),
+            actions=json.loads(r["actions_json"]),
+            priority=r["priority"],
+            stop_on_match=bool(r["stop_on_match"]),
+            created_at=r["created_at"],
+        )
+
+    def upsert_rule(self, rule: Rule) -> Rule:
+        if not rule.id:
+            rule.id = f"rul_{uuid.uuid4().hex[:8]}"
+        conds = json.dumps([c.dict() for c in rule.conditions])
+        acts = json.dumps([a.dict() for a in rule.actions])
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO rules (id, name, description, enabled, folder_id, match_mode, conditions_json, actions_json, priority, stop_on_match, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    description=excluded.description,
+                    enabled=excluded.enabled,
+                    folder_id=excluded.folder_id,
+                    match_mode=excluded.match_mode,
+                    conditions_json=excluded.conditions_json,
+                    actions_json=excluded.actions_json,
+                    priority=excluded.priority,
+                    stop_on_match=excluded.stop_on_match
+                """,
+                (
+                    rule.id,
+                    rule.name,
+                    rule.description,
+                    int(rule.enabled),
+                    rule.folder_id,
+                    rule.match_mode.value,
+                    conds,
+                    acts,
+                    rule.priority,
+                    int(rule.stop_on_match),
+                    rule.created_at,
+                ),
+            )
+        return rule
+
+    def delete_rule(self, rule_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
+        return cur.rowcount > 0
+
+    # --- Batches & History ---
+    def save_batch(self, batch: ExecutionBatch) -> None:
+        ops_json = json.dumps([op.dict() for op in batch.operations])
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO batches
+                (batch_id, timestamp, dry_run, folder_id, total_scanned, total_matched, total_executed, total_errors, reverted, operations_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    batch.batch_id,
+                    batch.timestamp,
+                    int(batch.dry_run),
+                    batch.folder_id,
+                    batch.total_scanned,
+                    batch.total_matched,
+                    batch.total_executed,
+                    batch.total_errors,
+                    int(batch.reverted),
+                    ops_json,
+                ),
+            )
+
+    def list_batches(self, limit: int = 50) -> list[ExecutionBatch]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM batches ORDER BY timestamp DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            ExecutionBatch(
+                batch_id=r["batch_id"],
+                timestamp=r["timestamp"],
+                dry_run=bool(r["dry_run"]),
+                folder_id=r["folder_id"],
+                total_scanned=r["total_scanned"],
+                total_matched=r["total_matched"],
+                total_executed=r["total_executed"],
+                total_errors=r["total_errors"],
+                reverted=bool(r["reverted"]),
+                operations=[PlannedOperation(**o) for o in json.loads(r["operations_json"])],
+            )
+            for r in rows
+        ]
+
+    def get_batch(self, batch_id: str) -> ExecutionBatch | None:
+        with self._connect() as conn:
+            r = conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+        if not r:
+            return None
+        return ExecutionBatch(
+            batch_id=r["batch_id"],
+            timestamp=r["timestamp"],
+            dry_run=bool(r["dry_run"]),
+            folder_id=r["folder_id"],
+            total_scanned=r["total_scanned"],
+            total_matched=r["total_matched"],
+            total_executed=r["total_executed"],
+            total_errors=r["total_errors"],
+            reverted=bool(r["reverted"]),
+            operations=[PlannedOperation(**o) for o in json.loads(r["operations_json"])],
+        )
+
+    def export_config(self) -> dict[str, Any]:
+        return {
+            "version": "1.0.0",
+            "folders": [f.dict() for f in self.list_folders()],
+            "rules": [r.dict() for r in self.list_rules()],
+        }
+
+    def import_config(self, payload: dict[str, Any]) -> dict[str, int]:
+        folders_added = 0
+        rules_added = 0
+        for f_data in payload.get("folders", []):
+            self.upsert_folder(WatchFolder(**f_data))
+            folders_added += 1
+        for r_data in payload.get("rules", []):
+            self.upsert_rule(Rule(**r_data))
+            rules_added += 1
+        return {"folders": folders_added, "rules": rules_added}

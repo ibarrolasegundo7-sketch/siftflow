@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SiftFlow — Automatización Local de Archivos</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/static/logo.svg" alt="SiftFlow" class="brand-logo" />
+        <div>
+          <div class="brand-name">SiftFlow</div>
+          <div class="brand-sub">v1.0.0 · Local-First</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="rules">Reglas &amp; Carpetas</button>
+        <button class="nav-btn" data-tab="simulator">Simulador Dry-Run</button>
+        <button class="nav-btn" data-tab="presets">Plantillas Listas</button>
+        <button class="nav-btn" data-tab="history">Historial &amp; Rollback</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="pill-local">
+          <span class="dot-green"></span>
+          100% Local · Sin Nube
+        </div>
+        <div class="io-actions">
+          <button id="btn-export" class="btn-ghost btn-sm">Exportar JSON</button>
+          <label class="btn-ghost btn-sm import-label">
+            Importar
+            <input type="file" id="input-import" accept=".json" hidden />
+          </label>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Reglas y Carpetas Vigiladas</h1>
+          <p class="subtitle">Automatiza descargas, facturas, capturas y archivos sin suscripciones.</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-dry-run" class="btn-secondary">Simular (Dry-Run)</button>
+          <button id="btn-run-now" class="btn-primary">Ejecutar Reglas Ahora</button>
+        </div>
+      </header>
+
+      <section class="kpi-row">
+        <div class="kpi-card">
+          <div class="kpi-label">Carpetas Activas</div>
+          <div class="kpi-value" id="kpi-folders">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Reglas Activas</div>
+          <div class="kpi-value" id="kpi-rules">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Archivos Organizados</div>
+          <div class="kpi-value" id="kpi-files">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Volumen Procesado</div>
+          <div class="kpi-value" id="kpi-bytes">0 KB</div>
+        </div>
+      </section>
+
+      <!-- TAB: RULES & FOLDERS -->
+      <section id="tab-rules" class="tab-panel active">
+        <div class="split-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Carpetas Vigiladas</h2>
+              <button id="btn-new-folder" class="btn-secondary btn-sm">+ Carpeta</button>
+            </div>
+            <div id="folders-list" class="list-stack"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Reglas de Automatización</h2>
+              <button id="btn-new-rule" class="btn-primary btn-sm">+ Nueva Regla</button>
+            </div>
+            <div id="rules-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: SIMULATOR -->
+      <section id="tab-simulator" class="tab-panel">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Vista Previa de Simulación (Dry-Run)</h2>
+            <span id="sim-summary" class="mono muted">Ejecuta una simulación para previsualizar cambios sin tocar el disco.</span>
+          </div>
+          <div id="sim-table-wrap" class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Regla</th>
+                  <th>Acción</th>
+                  <th>Origen</th>
+                  <th>Destino Proyectado</th>
+                  <th>Estado</th>
+                </tr>
+              </thead>
+              <tbody id="sim-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: PRESETS -->
+      <section id="tab-presets" class="tab-panel">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Biblioteca de Plantillas</h2>
+            <div class="preset-target-wrap">
+              <label for="preset-folder-select">Carpeta destino:</label>
+              <select id="preset-folder-select"></select>
+            </div>
+          </div>
+          <div id="presets-grid" class="cards-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB: HISTORY -->
+      <section id="tab-history" class="tab-panel">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Historial de Ejecuciones y Rollback</h2>
+            <button id="btn-refresh-history" class="btn-ghost btn-sm">Actualizar</button>
+          </div>
+          <div id="history-list" class="list-stack"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: FOLDER -->
+  <div id="modal-folder" class="modal hidden">
+    <div class="modal-card">
+      <h3>Añadir Carpeta Vigilada</h3>
+      <form id="form-folder">
+        <label>Nombre descriptivo
+          <input type="text" id="fld-name" placeholder="Ej. Descargas" required />
+        </label>
+        <label>Ruta absoluta o con ~
+          <input type="text" id="fld-path" placeholder="Ej. ~/Downloads" required />
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="fld-recursive" />
+          Incluir subcarpetas recursivamente
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" data-close="modal-folder">Cancelar</button>
+          <button type="submit" class="btn-primary">Guardar Carpeta</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: RULE -->
+  <div id="modal-rule" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <h3>Crear Regla de Automatización</h3>
+      <form id="form-rule">
+        <div class="form-row">
+          <label>Nombre de la regla
+            <input type="text" id="rul-name" placeholder="Ej. Mover PDFs a Documentos" required />
+          </label>
+          <label>Carpeta vigilada
+            <select id="rul-folder" required></select>
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Descripción
+            <input type="text" id="rul-desc" placeholder="Opcional" />
+          </label>
+          <label>Modo de coincidencia
+            <select id="rul-mode">
+              <option value="all">Cumplir TODAS las condiciones (AND)</option>
+              <option value="any">Cumplir CUALQUIERA (OR)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="subbox">
+          <div class="subbox-head">
+            <span>Condición Principal</span>
+          </div>
+          <div class="form-row">
+            <select id="rul-cond-type">
+              <option value="extension">Extensión (ej. pdf,png,jpg)</option>
+              <option value="name_contains">Nombre contiene</option>
+              <option value="name_regex">Expresión regular (Regex)</option>
+              <option value="size_gt_kb">Tamaño mayor a (KB)</option>
+              <option value="size_lt_kb">Tamaño menor a (KB)</option>
+              <option value="age_days_gt">Antigüedad mayor a (días)</option>
+              <option value="content_contains">Contenido contiene texto</option>
+            </select>
+            <input type="text" id="rul-cond-val" placeholder="Ej. pdf,docx" required />
+          </div>
+        </div>
+
+        <div class="subbox">
+          <div class="subbox-head">
+            <span>Acción a Ejecutar</span>
+          </div>
+          <div class="form-row">
+            <select id="rul-act-type">
+              <option value="move">Mover a carpeta / plantilla</option>
+              <option value="copy">Copiar a carpeta</option>
+              <option value="rename">Renombrar en sitio</option>
+              <option value="archive_zip">Comprimir a .zip</option>
+              <option value="trash">Mover a papelera segura (reversible)</option>
+            </select>
+            <input type="text" id="rul-act-target" placeholder="Ej. Documentos/{year}/{month}" />
+          </div>
+          <div class="hint mono">Variables: {year}, {month}, {day}, {stem}, {ext}, {name}, {parent}</div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" data-close="modal-rule">Cancelar</button>
+          <button type="submit" class="btn-primary">Crear Regla</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
