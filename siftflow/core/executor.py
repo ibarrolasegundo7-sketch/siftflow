@@ -7,6 +7,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .locking import execution_lock
 from .matcher import matches_rule
 from .models import (
     Action,
@@ -41,14 +42,19 @@ def _expand_template(template: str, src: Path) -> str:
         mtime = datetime.now()
         size_kb = 0
 
+    # Sanitize stem/name/parent to prevent path traversal via filenames
+    safe_stem = src.stem.replace("..", "_").replace("/", "_").replace("\\", "_")
+    safe_name = src.name.replace("..", "_").replace("/", "_").replace("\\", "_")
+    safe_parent = src.parent.name.replace("..", "_").replace("/", "_").replace("\\", "_")
+
     replacements = {
         "{year}": mtime.strftime("%Y"),
         "{month}": mtime.strftime("%m"),
         "{day}": mtime.strftime("%d"),
-        "{stem}": src.stem,
+        "{stem}": safe_stem,
         "{ext}": src.suffix.lstrip("."),
-        "{name}": src.name,
-        "{parent}": src.parent.name,
+        "{name}": safe_name,
+        "{parent}": safe_parent,
         "{size_kb}": str(size_kb),
     }
     out = template
@@ -94,12 +100,20 @@ def _compute_destination(src: Path, action: Action, base_folder: Path, trash_dir
 
     expanded = _expand_template(action.target, src)
     if action.type == ActionType.RENAME:
-        safe_name = Path(expanded).name
-        return src.with_name(safe_name)
+        if "/" in expanded or "\\" in expanded or ".." in expanded:
+            raise ValueError(f"Unsafe rename target: {expanded}")
+        return src.with_name(Path(expanded).name)
 
-    target_path = Path(expanded).expanduser()
-    if not target_path.is_absolute():
-        target_path = base_folder / target_path
+    raw_target = Path(expanded).expanduser()
+    if not raw_target.is_absolute():
+        resolved_target = (base_folder / raw_target).resolve()
+        try:
+            resolved_target.relative_to(base_folder.resolve())
+        except ValueError as exc:
+            raise ValueError(f"Relative target '{action.target}' escapes watched folder") from exc
+        target_path = resolved_target
+    else:
+        target_path = raw_target.resolve()
 
     if action.type == ActionType.ARCHIVE_ZIP:
         if target_path.suffix.lower() != ".zip":
@@ -112,7 +126,6 @@ def _compute_destination(src: Path, action: Action, base_folder: Path, trash_dir
 
 
 def _is_already_in_rule_target(item: Path, rule: Rule, base_path: Path) -> bool:
-    """Prevent recursive automation loops when destination is inside the watched folder."""
     item_res = item.resolve()
     for act in rule.actions:
         if act.type in (ActionType.MOVE, ActionType.COPY, ActionType.ARCHIVE_ZIP) and act.target:
@@ -133,7 +146,7 @@ def _is_already_in_rule_target(item: Path, rule: Rule, base_path: Path) -> bool:
 
 
 def _is_internal_path(item: Path, data_dir: Path) -> bool:
-    if item.name.startswith("."):
+    if item.name.startswith(".") or item.is_symlink():
         return True
     try:
         item.resolve().relative_to(data_dir.resolve())
@@ -142,7 +155,28 @@ def _is_internal_path(item: Path, data_dir: Path) -> bool:
         return False
 
 
+def _lock_path_for(storage: Storage) -> Path:
+    return storage.db_path.parent / "siftflow.lock"
+
+
 def run_rules(
+    storage: Storage,
+    folder_id: str | None = None,
+    dry_run: bool = True,
+    trash_dir: Path | None = None,
+    backups_dir: Path | None = None,
+) -> ExecutionBatch:
+    with execution_lock(_lock_path_for(storage)):
+        return _run_rules_locked(
+            storage,
+            folder_id=folder_id,
+            dry_run=dry_run,
+            trash_dir=trash_dir,
+            backups_dir=backups_dir,
+        )
+
+
+def _run_rules_locked(
     storage: Storage,
     folder_id: str | None = None,
     dry_run: bool = True,
@@ -180,7 +214,7 @@ def run_rules(
         if not folder.enabled:
             continue
         base_path = Path(folder.path).expanduser().resolve()
-        if not base_path.exists() or not base_path.is_dir():
+        if not base_path.exists() or not base_path.is_dir() or base_path.is_symlink():
             continue
 
         rules = [r for r in storage.list_rules(folder.id) if r.enabled]
@@ -215,9 +249,26 @@ def run_rules(
                     except OSError:
                         size_bytes = 0
 
-                    raw_dest = _compute_destination(current_src, action, base_path, trash_dir)
+                    try:
+                        raw_dest = _compute_destination(current_src, action, base_path, trash_dir)
+                    except ValueError as exc:
+                        batch.operations.append(
+                            PlannedOperation(
+                                op_index=op_index,
+                                rule_id=rule.id,
+                                rule_name=rule.name,
+                                source_path=str(current_src),
+                                destination_path="",
+                                action_type=action.type,
+                                size_bytes=size_bytes,
+                                status="error",
+                                message=str(exc),
+                            )
+                        )
+                        batch.total_errors += 1
+                        op_index += 1
+                        continue
 
-                    # Anti-loop: skip if source and destination are identical
                     if raw_dest.resolve() == current_src.resolve():
                         batch.operations.append(
                             PlannedOperation(
@@ -260,7 +311,6 @@ def run_rules(
                         continue
 
                     if dry_run:
-                        # Update virtual filesystem state so consecutive ops & collisions match real execution
                         final_res = final_dest.resolve()
                         src_res = current_src.resolve()
                         virtual_occupied.add(final_res)
@@ -285,10 +335,23 @@ def run_rules(
                         op_index += 1
                         continue
 
-                    # Real execution with Write-Ahead Journal + Overwrite Backup
+                    # --- TRUE WRITE-AHEAD JOURNAL (WAL) BEFORE MODIFYING FILES ---
                     src_sha = _sha256_file(current_src)
                     backup_path_str: str | None = None
+                    backup_sha: str | None = None
                     overwritten = False
+
+                    if action.collision == CollisionPolicy.OVERWRITE and final_dest.exists():
+                        b_dir = backups_dir / batch_id
+                        b_dir.mkdir(parents=True, exist_ok=True)
+                        b_file = b_dir / f"{op_index}_{final_dest.name}"
+                        if final_dest.is_dir():
+                            shutil.copytree(str(final_dest), str(b_file), dirs_exist_ok=True)
+                        else:
+                            shutil.copy2(str(final_dest), str(b_file))
+                            backup_sha = _sha256_file(b_file)
+                        backup_path_str = str(b_file)
+                        overwritten = True
 
                     op = PlannedOperation(
                         op_index=op_index,
@@ -299,23 +362,23 @@ def run_rules(
                         action_type=action.type,
                         size_bytes=size_bytes,
                         status="pending",
+                        backup_path=backup_path_str,
+                        backup_sha256=backup_sha,
+                        overwritten_existing=overwritten,
                         source_sha256=src_sha,
                     )
                     op_index += 1
+                    # Persist WAL entry BEFORE mutating source/destination
+                    batch.operations.append(op)
+                    storage.save_batch(batch)
 
                     try:
                         final_dest.parent.mkdir(parents=True, exist_ok=True)
-                        if action.collision == CollisionPolicy.OVERWRITE and final_dest.exists():
-                            b_dir = backups_dir / batch_id
-                            b_dir.mkdir(parents=True, exist_ok=True)
-                            b_file = b_dir / f"{op.op_index}_{final_dest.name}"
+                        if overwritten and final_dest.exists():
                             if final_dest.is_dir():
-                                shutil.copytree(str(final_dest), str(b_file), dirs_exist_ok=True)
                                 shutil.rmtree(str(final_dest))
                             else:
-                                shutil.copy2(str(final_dest), str(b_file))
-                            backup_path_str = str(b_file)
-                            overwritten = True
+                                final_dest.unlink()
 
                         if action.type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH):
                             shutil.move(str(current_src), str(final_dest))
@@ -329,22 +392,20 @@ def run_rules(
                             with zipfile.ZipFile(final_dest, "w", zipfile.ZIP_DEFLATED) as zf:
                                 if current_src.is_dir():
                                     for sub in current_src.rglob("*"):
-                                        if sub.is_file():
+                                        if sub.is_file() and not sub.is_symlink():
                                             zf.write(sub, sub.relative_to(current_src.parent))
                                 else:
                                     zf.write(current_src, current_src.name)
+                            op.dest_sha256 = _sha256_file(final_dest)
 
                         op.status = "executed"
                         op.message = "Completed"
-                        op.backup_path = backup_path_str
-                        op.overwritten_existing = overwritten
                         batch.total_executed += 1
                     except Exception as exc:
                         op.status = "error"
                         op.message = str(exc)
                         batch.total_errors += 1
 
-                    batch.operations.append(op)
                     storage.save_batch(batch)
 
                 if rule.stop_on_match:
@@ -355,39 +416,75 @@ def run_rules(
     return batch
 
 
-def undo_batch(storage: Storage, batch_id: str) -> ExecutionBatch:
+def undo_batch(storage: Storage, batch_id: str, force: bool = False) -> ExecutionBatch:
+    with execution_lock(_lock_path_for(storage)):
+        return _undo_batch_locked(storage, batch_id, force=force)
+
+
+def _undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> ExecutionBatch:
     batch = storage.get_batch(batch_id)
     if batch is None:
         raise ValueError(f"Batch '{batch_id}' not found")
     if batch.dry_run:
         raise ValueError("Cannot undo a dry-run batch")
-    if batch.reverted:
+    if batch.reverted or batch.state == "reverted":
         raise ValueError(f"Batch '{batch_id}' has already been reverted")
 
+    undo_errors = 0
     for op in reversed(batch.operations):
-        if op.status != "executed":
+        if op.status in ("reverted", "skipped", "planned"):
             continue
+        if op.status not in ("executed", "pending", "error"):
+            continue
+
         src = Path(op.source_path)
         dest = Path(op.destination_path)
+
         try:
+            # Handle interrupted 'pending' operations safely
+            if op.status == "pending":
+                if src.exists() and not dest.exists():
+                    # Crash happened before file moved; clean up unused backup if any
+                    if op.overwritten_existing and op.backup_path and Path(op.backup_path).exists():
+                        Path(op.backup_path).unlink()
+                    op.status = "reverted"
+                    op.message = "Pending op never mutated destination"
+                    continue
+
             if op.action_type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH):
                 if dest.exists():
+                    if not force and op.source_sha256 and dest.is_file():
+                        current_sha = _sha256_file(dest)
+                        if current_sha != op.source_sha256:
+                            raise ValueError(
+                                f"Aborted undo for '{dest}': file modified externally (SHA-256 mismatch)"
+                            )
                     if src.exists():
-                        # Never silently overwrite an unrelated file created later at src
                         raise FileExistsError(f"Cannot restore '{src}': path is occupied by another file")
                     src.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(dest), str(src))
-            elif op.action_type in (ActionType.COPY, ActionType.ARCHIVE_ZIP):
+            elif op.action_type == ActionType.COPY:
                 if dest.exists():
+                    if not force and op.source_sha256 and dest.is_file():
+                        if _sha256_file(dest) != op.source_sha256:
+                            raise ValueError(f"Aborted undo for '{dest}': copy modified externally (SHA-256 mismatch)")
                     if dest.is_dir():
                         shutil.rmtree(dest)
                     else:
                         dest.unlink()
+            elif op.action_type == ActionType.ARCHIVE_ZIP:
+                if dest.exists():
+                    if not force and op.dest_sha256 and dest.is_file():
+                        if _sha256_file(dest) != op.dest_sha256:
+                            raise ValueError(f"Aborted undo for '{dest}': archive modified externally (SHA-256 mismatch)")
+                    dest.unlink()
 
-            # Restore any file that had been overwritten at destination
             if op.overwritten_existing and op.backup_path:
                 b_path = Path(op.backup_path)
                 if b_path.exists():
+                    if not force and op.backup_sha256 and b_path.is_file():
+                        if _sha256_file(b_path) != op.backup_sha256:
+                            raise ValueError(f"Backup integrity check failed for '{b_path}' (SHA-256 mismatch)")
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(b_path), str(dest))
 
@@ -397,22 +494,27 @@ def undo_batch(storage: Storage, batch_id: str) -> ExecutionBatch:
             op.status = "error"
             op.message = f"Undo failed: {exc}"
             batch.total_errors += 1
+            undo_errors += 1
 
-    batch.reverted = True
-    batch.state = "reverted"
+    if undo_errors == 0:
+        batch.reverted = True
+        batch.state = "reverted"
+    else:
+        batch.reverted = False
+        batch.state = "partially_reverted"
     storage.save_batch(batch)
     return batch
 
 
 def recover_interrupted_batches(storage: Storage, auto_rollback: bool = True) -> list[ExecutionBatch]:
-    """Detect batches left in 'in_progress' after a crash and optionally roll them back."""
-    interrupted = storage.list_interrupted_batches()
-    recovered: list[ExecutionBatch] = []
-    for batch in interrupted:
-        if auto_rollback and not batch.reverted and batch.operations:
-            recovered.append(undo_batch(storage, batch.batch_id))
-        else:
-            batch.state = "interrupted"
-            storage.save_batch(batch)
-            recovered.append(batch)
-    return recovered
+    with execution_lock(_lock_path_for(storage)):
+        interrupted = storage.list_interrupted_batches()
+        recovered: list[ExecutionBatch] = []
+        for batch in interrupted:
+            if auto_rollback and not batch.reverted and batch.operations:
+                recovered.append(_undo_batch_locked(storage, batch.batch_id))
+            else:
+                batch.state = "interrupted"
+                storage.save_batch(batch)
+                recovered.append(batch)
+        return recovered

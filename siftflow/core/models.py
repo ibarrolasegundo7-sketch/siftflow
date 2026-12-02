@@ -82,8 +82,10 @@ class PlannedOperation(BaseModel):
     status: Literal["planned", "pending", "executed", "skipped", "error", "reverted"] = "planned"
     message: str = ""
     backup_path: str | None = None
+    backup_sha256: str | None = None
     overwritten_existing: bool = False
     source_sha256: str | None = None
+    dest_sha256: str | None = None
 
 
 class ExecutionBatch(BaseModel):
@@ -91,10 +93,16 @@ class ExecutionBatch(BaseModel):
     timestamp: str
     dry_run: bool
     folder_id: str | None = None
-    state: Literal["simulated", "in_progress", "completed", "interrupted", "reverted"] = "completed"
+    state: Literal["simulated", "in_progress", "completed", "interrupted", "partially_reverted", "reverted"] = "completed"
     total_scanned: int = 0
     total_matched: int = 0
     total_executed: int = 0
     total_errors: int = 0
     reverted: bool = False
     operations: list[PlannedOperation] = Field(default_factory=list)
+
+
+class ImportConfigPayload(BaseModel):
+    version: str = "1.2.0"
+    folders: list[WatchFolder] = Field(default_factory=list)
+    rules: list[Rule] = Field(default_factory=list)

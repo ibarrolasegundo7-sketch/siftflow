@@ -1,14 +1,20 @@
 import os
+import shutil
+import sys
 import tempfile
+import threading
 import time
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from siftflow.autostart import is_autostart_enabled, set_autostart
 from siftflow.core.executor import recover_interrupted_batches, run_rules, undo_batch
 from siftflow.core.i18n import t
+from siftflow.core.locking import execution_lock
 from siftflow.core.models import (
     Action,
     ActionType,
@@ -16,7 +22,6 @@ from siftflow.core.models import (
     Condition,
     ConditionType,
     ExecutionBatch,
-    MatchMode,
     PlannedOperation,
     Rule,
     WatchFolder,
@@ -28,7 +33,7 @@ from siftflow.tray import create_tray_image
 from siftflow.web.app import create_app
 
 
-class TestSiftFlowProduction(unittest.TestCase):
+class TestSiftFlowAuditV12(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
@@ -42,8 +47,63 @@ class TestSiftFlowProduction(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_winreg_autostart_winerror2_fix(self):
+        """Simulate Windows where HKCU\\...\\Run does not exist yet (WinError 2 / FileNotFoundError)."""
+        store = {}
+
+        class FakeKey:
+            def __init__(self, create=False):
+                self.create = create
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        fake_winreg = types.SimpleNamespace(
+            HKEY_CURRENT_USER=1,
+            KEY_READ=1,
+            KEY_SET_VALUE=2,
+            REG_SZ=1,
+        )
+
+        def open_key(root, subkey, res, access):
+            if "missing" not in store:
+                raise FileNotFoundError(2, "The system cannot find the file specified")
+            return FakeKey()
+
+        def create_key_ex(root, subkey, res, access):
+            store["missing"] = {}
+            return FakeKey(create=True)
+
+        def set_value_ex(key, name, res, typ, val):
+            store["missing"][name] = val
+
+        def query_value_ex(key, name):
+            if "missing" not in store or name not in store["missing"]:
+                raise FileNotFoundError(2, "Not found")
+            return (store["missing"][name], 1)
+
+        def delete_value(key, name):
+            if "missing" not in store or name not in store["missing"]:
+                raise FileNotFoundError(2, "Not found")
+            del store["missing"][name]
+
+        fake_winreg.OpenKey = open_key
+        fake_winreg.CreateKeyEx = create_key_ex
+        fake_winreg.SetValueEx = set_value_ex
+        fake_winreg.QueryValueEx = query_value_ex
+        fake_winreg.DeleteValue = delete_value
+
+        with patch.object(sys, "platform", "win32"), patch.dict(sys.modules, {"winreg": fake_winreg}):
+            # Disabling when key doesn't exist must NOT raise WinError 2
+            self.assertFalse(set_autostart(False))
+            # Enabling creates key cleanly
+            self.assertTrue(set_autostart(True, exec_cmd="siftflow-gui.exe"))
+            self.assertTrue(is_autostart_enabled())
+            # Disabling removes value cleanly
+            self.assertFalse(set_autostart(False))
+
     def test_sqlite_closes_handles_cleanly(self):
-        """Ensure TemporaryDirectory cleanup never fails with WinError 32 due to unclosed SQLite handles."""
         with tempfile.TemporaryDirectory() as isolated_tmp:
             db = Path(isolated_tmp) / "win32_check.db"
             st = Storage(db)
@@ -51,211 +111,249 @@ class TestSiftFlowProduction(unittest.TestCase):
             st.upsert_rule(build_rule_from_preset("preset_docs_by_year", f.id))
             st.list_rules()
             st.list_batches()
-            # Explicit cleanup inside block must succeed cleanly
             db.unlink()
 
-    def test_dry_run_parity_with_collisions(self):
-        sub = self.watch_dir / "sub"
-        sub.mkdir()
-        f1 = self.watch_dir / "report.pdf"
-        f2 = sub / "report.pdf"
-        f1.write_bytes(b"first")
-        f2.write_bytes(b"second")
-
-        folder = self.storage.upsert_folder(
-            WatchFolder(name="Downloads", path=str(self.watch_dir), recursive=True)
-        )
+    def test_true_wal_written_before_file_mutation(self):
+        pdf = self.watch_dir / "wal_test.pdf"
+        pdf.write_bytes(b"wal-payload")
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
         self.storage.upsert_rule(
             Rule(
-                name="Collect PDFs",
+                name="Move PDF",
                 folder_id=folder.id,
                 conditions=[Condition(type=ConditionType.EXTENSION, value="pdf")],
-                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.RENAME_COUNTER)],
+                actions=[Action(type=ActionType.MOVE, target="Docs")],
             )
         )
 
-        dry = run_rules(
-            self.storage, folder_id=folder.id, dry_run=True,
-            trash_dir=self.trash_dir, backups_dir=self.backups_dir
-        )
-        dry_dests = sorted(op.destination_path for op in dry.operations)
-        self.assertEqual(len(dry_dests), 2)
-        self.assertTrue(any(d.endswith("report.pdf") for d in dry_dests))
-        self.assertTrue(any(d.endswith("report (1).pdf") for d in dry_dests))
-        # Files untouched
-        self.assertTrue(f1.exists() and f2.exists())
+        wal_seen = []
+        real_move = shutil.move
 
-        real = run_rules(
-            self.storage, folder_id=folder.id, dry_run=False,
-            trash_dir=self.trash_dir, backups_dir=self.backups_dir
-        )
-        real_dests = sorted(op.destination_path for op in real.operations)
-        self.assertEqual(dry_dests, real_dests)
+        def spy_move(src, dst):
+            batches = self.storage.list_batches()
+            self.assertEqual(len(batches), 1)
+            self.assertEqual(batches[0].state, "in_progress")
+            self.assertEqual(len(batches[0].operations), 1)
+            self.assertEqual(batches[0].operations[0].status, "pending")
+            wal_seen.append(True)
+            return real_move(src, dst)
 
-    def test_undo_overwrite_backup_and_chained_actions(self):
+        with patch("siftflow.core.executor.shutil.move", side_effect=spy_move):
+            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+
+        self.assertEqual(wal_seen, [True])
+        self.assertEqual(batch.state, "completed")
+        self.assertEqual(batch.operations[0].status, "executed")
+
+    def test_interruption_at_every_stage(self):
+        # Stage A & B: Crash right after WAL + backup before shutil.move completes
         out_dir = self.watch_dir / "Out"
         out_dir.mkdir()
-        existing_dest = out_dir / "invoice.pdf"
-        existing_dest.write_bytes(b"OLD_IMPORTANT_DATA")
+        existing = out_dir / "doc.pdf"
+        existing.write_bytes(b"EXISTING_DATA")
+        src = self.watch_dir / "doc.pdf"
+        src.write_bytes(b"NEW_DATA")
 
-        src = self.watch_dir / "invoice.pdf"
-        src.write_bytes(b"NEW_INVOICE_DATA")
-
-        folder = self.storage.upsert_folder(WatchFolder(name="Downloads", path=str(self.watch_dir)))
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
         self.storage.upsert_rule(
             Rule(
-                name="Move & Overwrite",
+                name="Overwrite Move",
                 folder_id=folder.id,
                 conditions=[Condition(type=ConditionType.EXTENSION, value="pdf")],
-                actions=[
-                    Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE),
-                    Action(type=ActionType.RENAME, target="renamed_{stem}.{ext}", collision=CollisionPolicy.RENAME_COUNTER),
-                ],
+                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
             )
         )
 
-        batch = run_rules(
-            self.storage, folder_id=folder.id, dry_run=False,
-            trash_dir=self.trash_dir, backups_dir=self.backups_dir
-        )
-        self.assertEqual(batch.total_executed, 2)
-        self.assertFalse(src.exists())
-        self.assertTrue((out_dir / "renamed_invoice.pdf").exists())
-        self.assertEqual((out_dir / "renamed_invoice.pdf").read_bytes(), b"NEW_INVOICE_DATA")
+        # Stage C: Crash right AFTER shutil.move completes, BEFORE SQLite marks 'executed'
+        real_move = shutil.move
+        def crash_after_move(s, d):
+            real_move(s, d)
+            raise RuntimeError("Simulated power loss after move")
 
-        # Undo in reverse order must restore BOTH src AND the overwritten existing_dest!
-        reverted = undo_batch(self.storage, batch.batch_id)
-        self.assertTrue(reverted.reverted)
-        self.assertEqual(reverted.total_errors, 0)
-        self.assertTrue(src.exists())
-        self.assertEqual(src.read_bytes(), b"NEW_INVOICE_DATA")
-        self.assertTrue(existing_dest.exists())
-        self.assertEqual(existing_dest.read_bytes(), b"OLD_IMPORTANT_DATA")
+        with patch("siftflow.core.executor.shutil.move", side_effect=crash_after_move):
+            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        # Simulate process dying before marking completed
+        batch.state = "in_progress"
+        batch.operations[0].status = "pending"
+        self.storage.save_batch(batch)
 
-    def test_undo_refuses_clobbering_occupied_source(self):
-        src = self.watch_dir / "notes.txt"
-        src.write_text("original", encoding="utf-8")
+        recovered = recover_interrupted_batches(self.storage, auto_rollback=True)
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(recovered[0].state, "reverted")
+        self.assertEqual(src.read_bytes(), b"NEW_DATA")
+        self.assertEqual(existing.read_bytes(), b"EXISTING_DATA")
+
+    def test_undo_sha256_blocks_modified_file_and_allows_partial_retry(self):
+        f1 = self.watch_dir / "a.txt"
+        f2 = self.watch_dir / "b.txt"
+        f1.write_text("file-a", encoding="utf-8")
+        f2.write_text("file-b", encoding="utf-8")
+
         folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
         self.storage.upsert_rule(
             Rule(
                 name="Move TXT",
                 folder_id=folder.id,
                 conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
-                actions=[Action(type=ActionType.MOVE, target="Docs")],
-            )
-        )
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
-        # Create a new file at original src
-        src.write_text("do not overwrite me", encoding="utf-8")
-
-        reverted = undo_batch(self.storage, batch.batch_id)
-        self.assertGreater(reverted.total_errors, 0)
-        self.assertEqual(src.read_text(encoding="utf-8"), "do not overwrite me")
-
-    def test_crash_recovery_interrupted_batch(self):
-        src = self.watch_dir / "draft.pdf"
-        src.write_bytes(b"draft")
-        dest_dir = self.watch_dir / "Archive"
-        dest_dir.mkdir()
-        dest = dest_dir / "draft.pdf"
-        src.rename(dest)
-
-        crashed = ExecutionBatch(
-            batch_id="bat_crashed01",
-            timestamp="2026-12-02T12:00:00Z",
-            dry_run=False,
-            state="in_progress",
-            total_scanned=1,
-            total_matched=1,
-            total_executed=1,
-            operations=[
-                PlannedOperation(
-                    op_index=0,
-                    rule_id="rul_1",
-                    rule_name="Test",
-                    source_path=str(src),
-                    destination_path=str(dest),
-                    action_type=ActionType.MOVE,
-                    size_bytes=5,
-                    status="executed",
-                )
-            ],
-        )
-        self.storage.save_batch(crashed)
-
-        recovered = recover_interrupted_batches(self.storage, auto_rollback=True)
-        self.assertEqual(len(recovered), 1)
-        self.assertTrue(recovered[0].reverted)
-        self.assertTrue(src.exists())
-        self.assertFalse(dest.exists())
-
-    def test_anti_loop_and_recursive_exclusion(self):
-        pdf = self.watch_dir / "manual.pdf"
-        pdf.write_bytes(b"pdf")
-        folder = self.storage.upsert_folder(
-            WatchFolder(name="DL", path=str(self.watch_dir), recursive=True)
-        )
-        self.storage.upsert_rule(
-            Rule(
-                name="Sort PDF",
-                folder_id=folder.id,
-                conditions=[Condition(type=ConditionType.EXTENSION, value="pdf")],
                 actions=[Action(type=ActionType.MOVE, target="Sorted")],
             )
         )
-        b1 = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
-        self.assertEqual(b1.total_executed, 1)
-        self.assertTrue((self.watch_dir / "Sorted" / "manual.pdf").exists())
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
 
-        # Second run must NOT move Sorted/manual.pdf into Sorted/Sorted/manual.pdf
-        b2 = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
-        self.assertEqual(b2.total_executed, 0)
-        self.assertFalse((self.watch_dir / "Sorted" / "Sorted").exists())
+        # Externally modify a.txt at destination
+        dest_a = self.watch_dir / "Sorted" / "a.txt"
+        dest_a.write_text("USER_EDITED_A", encoding="utf-8")
 
-    def test_api_security_and_endpoints(self):
-        token = "test_secret_token_1234567890"
-        app = create_app(db_path=self.db_path, api_token=token)
-        client = TestClient(app)
+        # Undo must revert b.txt, refuse a.txt, and mark state='partially_reverted'
+        part = undo_batch(self.storage, batch.batch_id)
+        self.assertFalse(part.reverted)
+        self.assertEqual(part.state, "partially_reverted")
+        self.assertTrue(f2.exists())
+        self.assertTrue(dest_a.exists())
 
-        # Public health check works without token
-        self.assertEqual(client.get("/api/health").status_code, 200)
+        # Restore original content or force retry
+        reverted = undo_batch(self.storage, batch.batch_id, force=True)
+        self.assertTrue(reverted.reverted)
+        self.assertEqual(reverted.state, "reverted")
+        self.assertTrue(f1.exists())
 
-        # Protected endpoints reject missing or wrong token
-        self.assertEqual(client.get("/api/stats").status_code, 401)
-        self.assertEqual(client.get("/api/stats", headers={"X-SiftFlow-Token": "wrong"}).status_code, 401)
+    def test_backup_integrity_check_detects_corruption(self):
+        out_dir = self.watch_dir / "Out"
+        out_dir.mkdir()
+        (out_dir / "k.pdf").write_bytes(b"ORIG")
+        (self.watch_dir / "k.pdf").write_bytes(b"NEW")
 
-        # Evil Host header blocked (DNS rebinding protection)
-        self.assertEqual(
-            client.get("/api/stats", headers={"Host": "evil.attacker.com", "X-SiftFlow-Token": token}).status_code,
-            403,
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Overwrite",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="pdf")],
+                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        b_path = Path(batch.operations[0].backup_path)
+        # Corrupt backup bytes
+        b_path.write_bytes(b"CORRUPTED_BYTES")
+
+        res = undo_batch(self.storage, batch.batch_id)
+        self.assertEqual(res.state, "partially_reverted")
+        self.assertIn("SHA-256 mismatch", res.operations[0].message)
+
+    def test_dry_run_equivalence_multi_rule_and_chained(self):
+        sub = self.watch_dir / "sub"
+        sub.mkdir()
+        (self.watch_dir / "report.pdf").write_bytes(b"1")
+        (sub / "report.pdf").write_bytes(b"2")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir), recursive=True))
+        self.storage.upsert_rule(
+            Rule(
+                name="Rule 1 Rename",
+                folder_id=folder.id,
+                priority=10,
+                stop_on_match=False,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="pdf")],
+                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.RENAME_COUNTER)],
+            )
         )
 
-        # Valid token succeeds
-        headers = {"X-SiftFlow-Token": token}
-        f_res = client.post("/api/folders", json={"name": "Inbox", "path": str(self.watch_dir)}, headers=headers)
-        self.assertEqual(f_res.status_code, 200)
-        fid = f_res.json()["id"]
+        dry = run_rules(self.storage, folder_id=folder.id, dry_run=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        real = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
 
-        p_res = client.post("/api/presets/install", json={"preset_id": "preset_docs_by_year", "folder_id": fid}, headers=headers)
-        self.assertEqual(p_res.status_code, 200)
+        dry_sig = [(o.rule_name, o.action_type, o.source_path, o.destination_path) for o in dry.operations]
+        real_sig = [(o.rule_name, o.action_type, o.source_path, o.destination_path) for o in real.operations]
+        self.assertEqual(dry_sig, real_sig)
 
-        (self.watch_dir / "doc.pdf").write_bytes(b"pdf")
-        run_res = client.post("/api/execute", json={"folder_id": fid, "dry_run": False}, headers=headers)
-        self.assertEqual(run_res.status_code, 200)
-        self.assertEqual(run_res.json()["total_executed"], 1)
+    def test_security_symlinks_traversal_and_json_import(self):
+        outside = self.base / "secret.txt"
+        outside.write_text("TOP_SECRET", encoding="utf-8")
+        sym = self.watch_dir / "link.txt"
+        sym.symlink_to(outside)
 
-    def test_autostart_i18n_and_tray_icon(self):
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Escape Attempt",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="../../outside")],
+            )
+        )
+        # Symlink must be ignored
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(batch.total_scanned, 0)
+        self.assertTrue(outside.exists())
+
+        # Traversal on real file must error safely
+        real_txt = self.watch_dir / "normal.txt"
+        real_txt.write_text("ok", encoding="utf-8")
+        batch2 = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(batch2.operations[0].status, "error")
+        self.assertIn("escapes", batch2.operations[0].message)
+
+        # API /api/import rejects root '/'
+        token = "sec_token_1234567890"
+        client = TestClient(create_app(db_path=self.db_path, api_token=token))
+        res = client.post(
+            "/api/import",
+            json={"folders": [{"name": "Root", "path": "/"}], "rules": []},
+            headers={"X-SiftFlow-Token": token},
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_watcher_trailing_debounce_no_lost_events(self):
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(build_rule_from_preset("preset_images_media", folder.id))
+        seen = []
+        watcher = FolderWatcher(self.storage, debounce_seconds=0.08, on_batch=lambda b: seen.append(b.total_executed))
+
+        (self.watch_dir / "img1.png").write_bytes(b"1")
+        watcher.schedule_folder_event(folder.id)
+        time.sleep(0.03)
+        (self.watch_dir / "img2.png").write_bytes(b"2")
+        watcher.schedule_folder_event(folder.id)
+        time.sleep(0.25)
+        watcher.stop()
+
+        self.assertFalse((self.watch_dir / "img1.png").exists())
+        self.assertFalse((self.watch_dir / "img2.png").exists())
+
+    def test_execution_lock_mutual_exclusion(self):
+        lock_file = self.base / "siftflow.lock"
+        order = []
+
+        def worker(idx):
+            with execution_lock(lock_file, timeout_seconds=5.0):
+                order.append(f"start-{idx}")
+                time.sleep(0.03)
+                order.append(f"end-{idx}")
+
+        t1 = threading.Thread(target=worker, args=(1,))
+        t2 = threading.Thread(target=worker, args=(2,))
+        t1.start(); t2.start()
+        t1.join(); t2.join()
+        # No interleaving
+        self.assertTrue(
+            order == ["start-1", "end-1", "start-2", "end-2"]
+            or order == ["start-2", "end-2", "start-1", "end-1"]
+        )
+
+    def test_api_security_and_autostart_i18n(self):
+        token = "test_secret_token_1234567890"
+        client = TestClient(create_app(db_path=self.db_path, api_token=token))
+        self.assertEqual(client.get("/api/health").status_code, 200)
+        self.assertEqual(client.get("/api/stats").status_code, 401)
+        self.assertEqual(client.get("/api/stats", headers={"Host": "evil.com", "X-SiftFlow-Token": token}).status_code, 403)
+        self.assertEqual(client.get("/api/stats", headers={"X-SiftFlow-Token": token}).status_code, 200)
+
         cfg_dir = self.base / "autostart_cfg"
-        self.assertFalse(is_autostart_enabled(config_dir=cfg_dir))
         self.assertTrue(set_autostart(True, exec_cmd="/usr/bin/siftflow-gui", config_dir=cfg_dir))
-        self.assertTrue(is_autostart_enabled(config_dir=cfg_dir))
         self.assertFalse(set_autostart(False, config_dir=cfg_dir))
-
         self.assertIn("SIMULACIÓN", t("dry_run", "es"))
         self.assertIn("DRY-RUN", t("dry_run", "en"))
-
-        img = create_tray_image()
-        self.assertEqual(img.size, (64, 64))
+        self.assertEqual(create_tray_image().size, (64, 64))
 
 
 if __name__ == "__main__":

@@ -2,20 +2,19 @@
 
 All notable changes to SiftFlow will be documented in this file.
 
-## [1.1.0] - 2026-12-02
-### Added
-- **Safe Undo & Overwrite Backups:** Displaced files on `OVERWRITE` are backed up under `~/.siftflow/backups/<batch_id>/` and restored automatically during `undo_batch` in reverse order, refusing to clobber newly created source files.
-- **Write-Ahead Execution Journal & Crash Recovery:** `recover_interrupted_batches()` (`siftflow recover` & `/api/recovery`) detects `in_progress` batches after unexpected shutdowns and safely rolls them back.
-- **Watchdog Event-Driven Backend:** `FolderWatcher` uses `watchdog.observers.Observer` with cooldown debouncing and automatic polling fallback.
-- **Protected Local API:** Cryptographic `X-SiftFlow-Token` / Bearer auth (`~/.siftflow/api.token`) + Host header validation against DNS rebinding.
-- **Desktop App, System Tray & Autostart:** `siftflow-gui` (`desktop.py`) without a console window, `pystray` tray icon (`tray.py`), and Linux/Windows login autostart (`autostart.py`).
-- **Bilingual ES / EN:** Live language switcher in Web UI and `--lang es|en` in CLI.
-- **Executable Packaging & Release CI:** PyInstaller spec (`packaging/siftflow.spec`), Linux AppImage script (`packaging/build_appimage.sh`), and `.github/workflows/release.yml` for GitHub Releases.
-
+## [1.2.0] - 2026-12-02
 ### Fixed
-- **Windows `WinError 32` in CI:** Wrapped all SQLite connections in a strict `try/finally: conn.close()` context manager with `PRAGMA journal_mode=DELETE`.
-- **Dry-Run Collision Parity:** Virtual filesystem tracking during `dry_run=True` now predicts exact `(1)`, `(2)` collision counters and chained actions identically to real execution.
-- **Anti-Loop Protection:** Skips identical source/destination paths and excludes rule target subtrees during recursive scans.
+- **Windows `WinError 2` in `autostart.py`:** Uses `winreg.CreateKeyEx` when enabling and safely catches `FileNotFoundError` on `OpenKey`/`DeleteValue` when disabling on fresh Windows installations.
+- **True Write-Ahead Journal (WAL):** Operations are now persisted with `status="pending"` and pre-overwrite backups **before** mutating any file on disk.
+- **SHA-256 Validation in Undo:** `undo_batch` verifies `source_sha256`, `dest_sha256`, and `backup_sha256` before moving, deleting, or restoring any file, refusing to clobber externally modified files.
+- **Partial Recovery States:** Failed undo passes mark `state="partially_reverted"` with `reverted=False` so safe retries can complete without losing track of remaining items.
+- **Watchdog Event Debouncing:** Replaced dropping cooldown with trailing-edge `threading.Timer` + `pending_rerun` queue so rapid file events are never lost.
+- **Mutual Exclusion:** Added cross-platform `execution_lock` (thread `RLock` + `fcntl`/`msvcrt` file lock) across Watchdog, CLI, and API.
+- **Security Hardening:** Ignored symlinks in scans/archives, blocked path traversal (`..`) in relative targets and renames, and validated `/api/import` payloads against unsafe system paths.
+- **Release Checksums:** `.github/workflows/release.yml` now generates `SHA256SUMS.txt` alongside `siftflow-windows-x64.exe` and `SiftFlow-x86_64.AppImage`.
+
+## [1.1.0] - 2026-12-02
+- Closed SQLite connections (`WinError 32`), Dry-Run collision parity, API token auth, Desktop/Tray/Autostart, and ES/EN i18n.
 
 ## [1.0.0] - 2026-12-02
-- Initial release with core rule engine, FastAPI Web UI, Rich CLI, and 5 presets.
+- Initial release.

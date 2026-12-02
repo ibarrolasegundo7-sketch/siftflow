@@ -56,6 +56,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-assets
+          sha256sum siftflow-windows-x64/siftflow-windows-x64.exe siftflow-linux-appimage/SiftFlow-x86_64.AppImage > SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -63,3 +67,4 @@ jobs:
           files: |
             release-assets/siftflow-windows-x64/siftflow-windows-x64.exe
             release-assets/siftflow-linux-appimage/SiftFlow-x86_64.AppImage
+            release-assets/SHA256SUMS.txt

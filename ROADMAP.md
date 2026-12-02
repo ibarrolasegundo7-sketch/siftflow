@@ -1,17 +1,13 @@
 # SiftFlow Roadmap
 
-## v1.0.0 (Current)
-- Cross-platform core engine (Linux & Windows)
-- Visual Web UI + Rich CLI
-- Dry-Run simulator & Batch Undo/Rollback
-- 5 built-in presets & JSON import/export
+## v1.2.0 (Current — Hardened Release Candidate)
+- True Write-Ahead Journal + SHA-256 Undo validation + Partial recovery retries
+- Cross-platform `execution_lock` (Watchdog / CLI / API) & trailing-edge Watchdog debounce
+- Symlink & path-traversal protection + strict `/api/import` validation
+- Windows `WinError 2` & `WinError 32` CI fixes
+- GitHub Actions Release workflow (`siftflow-windows-x64.exe`, `SiftFlow-x86_64.AppImage`, `SHA256SUMS.txt`)
 
-## v1.1.0 (Next)
-- Native system tray icon & background service installers (`systemd` unit for Linux, Task Scheduler helper for Windows)
+## v1.3.0 (Planned)
 - EXIF photo metadata conditions (`{camera}`, `{exif_year}`, `{exif_month}`)
-- Optional local PDF text extraction (via `pypdf`) for invoice/receipt rules
-
-## v1.2.0 (Planned)
-- Multi-condition visual rule builder (unlimited AND/OR nested groups)
-- Custom shell command action with strict sandboxing & confirmation
-- Packaging as standalone executables (PyInstaller / AppImage / MSI)
+- Local PDF text extraction (`pypdf`) for scanned invoice matching
+- Signed Windows installer (MSI/InnoSetup) & Flatpak manifest

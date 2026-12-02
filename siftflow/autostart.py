@@ -4,8 +4,8 @@ import os
 import sys
 from pathlib import Path
 
-
 APP_NAME = "SiftFlow"
+WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def _linux_desktop_file(config_dir: Path | None = None) -> Path:
@@ -20,7 +20,7 @@ def is_autostart_enabled(config_dir: Path | None = None) -> bool:
 
             with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                WIN_RUN_KEY,
                 0,
                 winreg.KEY_READ,
             ) as key:
@@ -41,19 +41,28 @@ def set_autostart(enabled: bool, exec_cmd: str | None = None, config_dir: Path |
     if sys.platform.startswith("win"):
         import winreg  # type: ignore
 
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            0,
-            winreg.KEY_SET_VALUE,
-        ) as key:
-            if enabled:
+        if enabled:
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER,
+                WIN_RUN_KEY,
+                0,
+                winreg.KEY_SET_VALUE,
+            ) as key:
                 winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, exec_cmd)
-            else:
-                try:
-                    winreg.DeleteValue(key, APP_NAME)
-                except FileNotFoundError:
-                    pass
+        else:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    WIN_RUN_KEY,
+                    0,
+                    winreg.KEY_SET_VALUE,
+                ) as key:
+                    try:
+                        winreg.DeleteValue(key, APP_NAME)
+                    except FileNotFoundError:
+                        pass
+            except FileNotFoundError:
+                pass
         return is_autostart_enabled()
 
     desktop_file = _linux_desktop_file(config_dir)

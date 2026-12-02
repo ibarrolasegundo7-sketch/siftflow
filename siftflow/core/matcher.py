@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .models import Condition, ConditionType, MatchMode, Rule
 
-MAX_CONTENT_SCAN_BYTES = 2 * 1024 * 1024  # 2 MB cap for safe local content search
+MAX_CONTENT_SCAN_BYTES = 2 * 1024 * 1024
 
 
 def _evaluate_condition(path: Path, stat_res: os.stat_result, cond: Condition) -> bool:
@@ -71,6 +71,8 @@ def _evaluate_condition(path: Path, stat_res: os.stat_result, cond: Condition) -
 
 def matches_rule(path: Path, rule: Rule) -> bool:
     if not rule.enabled or not rule.conditions:
+        return False
+    if path.is_symlink():
         return False
     try:
         stat_res = path.stat()

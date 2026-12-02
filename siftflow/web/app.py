@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from .. import __version__
 from ..autostart import is_autostart_enabled, set_autostart
 from ..core.executor import recover_interrupted_batches, run_rules, undo_batch
-from ..core.models import Rule, WatchFolder
+from ..core.models import ImportConfigPayload, Rule, WatchFolder
 from ..core.presets import PRESET_CATALOG, build_rule_from_preset
 from ..core.storage import Storage, _to_dict, get_default_data_dir
 
@@ -205,9 +205,24 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     def export_config() -> JSONResponse:
         return JSONResponse(content=storage.export_config())
 
+    def _validate_safe_watch_path(raw_path: str) -> None:
+        p = Path(raw_path).expanduser().resolve()
+        if p == p.parent or str(p).lower() in {"c:\\windows", "/etc", "/usr", "/bin", "/sbin"}:
+            raise HTTPException(status_code=400, detail=f"Refusing unsafe system directory: {p}")
+        data_dir = get_default_data_dir().resolve()
+        try:
+            p.relative_to(data_dir)
+            raise HTTPException(status_code=400, detail="Cannot watch SiftFlow internal data directory")
+        except ValueError:
+            pass
+
     @app.post("/api/import", dependencies=[Depends(require_token)])
-    def import_config(payload: dict[str, Any]) -> dict[str, int]:
-        return storage.import_config(payload)
+    def import_config(payload: ImportConfigPayload) -> dict[str, int]:
+        if len(payload.folders) > 100 or len(payload.rules) > 500:
+            raise HTTPException(status_code=400, detail="Import payload exceeds safety limits")
+        for f in payload.folders:
+            _validate_safe_watch_path(f.path)
+        return storage.import_config(_to_dict(payload))
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
