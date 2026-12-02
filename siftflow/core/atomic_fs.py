@@ -6,6 +6,7 @@ import shutil
 import stat
 import uuid
 from pathlib import Path
+from typing import Callable
 
 from .integrity import compute_path_digest
 from .path_validator import is_symlink_or_junction, validate_safe_deletion_target
@@ -49,6 +50,9 @@ def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> tu
     and verifying destination digest matches expected_src_digest.
     Returns (st_dev, st_ino, st_ctime_ns) of the newly created destination.
     """
+    if is_symlink_or_junction(src):
+        raise RuntimeError(f"Refusing symlink/junction copy source: '{src}'")
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     if src.is_dir():
         shutil.copytree(str(src), str(dest), symlinks=False, dirs_exist_ok=False)
@@ -58,10 +62,14 @@ def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> tu
             raise RuntimeError(f"Copied directory '{dest}' failed digest verification")
         return read_fs_identity(dest)
 
+    src_lstat = src.lstat()
     # Create restrictively with 0o600 so private files are NEVER world-readable even mid-copy
     fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as out_f, src.open("rb") as in_f:
+            fd_stat = os.fstat(in_f.fileno())
+            if (int(fd_stat.st_dev), int(fd_stat.st_ino)) != (int(src_lstat.st_dev), int(src_lstat.st_ino)):
+                raise RuntimeError("TOCTOU: source inode changed while opening for copy")
             shutil.copyfileobj(in_f, out_f, length=1024 * 1024)
             out_f.flush()
             os.fsync(out_f.fileno())
@@ -92,6 +100,9 @@ def atomic_move_no_clobber(src: Path, dest: Path, expected_src_digest: str) -> t
     - Directory or Cross-device (EXDEV): atomic_copy_exclusive + re-verify src + remove src.
     Returns (st_dev, st_ino, st_ctime_ns) of dest.
     """
+    if is_symlink_or_junction(src):
+        raise RuntimeError(f"Refusing symlink/junction move source: '{src}'")
+
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     if src.is_file() and not is_symlink_or_junction(src):
@@ -115,8 +126,9 @@ def atomic_move_no_clobber(src: Path, dest: Path, expected_src_digest: str) -> t
             if exc.errno not in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.EXDEV)):
                 raise
 
+    src_ident_before = read_fs_identity(src)
     ident = atomic_copy_exclusive(src, dest, expected_src_digest)
-    if compute_path_digest(src) != expected_src_digest:
+    if is_symlink_or_junction(src) or read_fs_identity(src)[:2] != src_ident_before[:2] or compute_path_digest(src) != expected_src_digest:
         validate_safe_deletion_target(dest)
         if dest.is_dir():
             shutil.rmtree(str(dest))
@@ -138,18 +150,25 @@ def atomic_replace_with_stage(
     expected_src_digest: str,
     expected_dest_digest: str,
     is_move: bool,
+    on_stage_ready: Callable[[tuple[int, int, int]], None] | None = None,
 ) -> tuple[int, int, int]:
     """
     Replace an already-backed-up destination safely using a random uuid4 staging file/dir
     with restrictive 0o600 creation and full metadata preservation.
     """
+    if is_symlink_or_junction(src) or is_symlink_or_junction(dest):
+        raise RuntimeError("Refusing symlink/junction in atomic replace")
+
+    src_ident_before = read_fs_identity(src)
     stage = dest.with_name(f".siftflow_stage_{uuid.uuid4().hex}_{dest.name}")
     try:
-        atomic_copy_exclusive(src, stage, expected_src_digest)
+        stage_ident = atomic_copy_exclusive(src, stage, expected_src_digest)
+        if on_stage_ready is not None:
+            on_stage_ready(stage_ident)
 
-        if dest.exists() and compute_path_digest(dest) != expected_dest_digest:
+        if is_symlink_or_junction(dest) or (dest.exists() and compute_path_digest(dest) != expected_dest_digest):
             raise RuntimeError("TOCTOU: destination modified externally before atomic replace")
-        if compute_path_digest(src) != expected_src_digest:
+        if is_symlink_or_junction(src) or read_fs_identity(src)[:2] != src_ident_before[:2] or compute_path_digest(src) != expected_src_digest:
             raise RuntimeError("TOCTOU: source modified externally before atomic replace")
 
         if src.is_file() and (not dest.exists() or dest.is_file()):
@@ -167,6 +186,8 @@ def atomic_replace_with_stage(
         ident = read_fs_identity(dest)
 
         if is_move:
+            if is_symlink_or_junction(src) or read_fs_identity(src)[:2] != src_ident_before[:2]:
+                raise RuntimeError("TOCTOU: source inode changed before unlink after replace")
             validate_safe_deletion_target(src)
             if src.is_dir():
                 shutil.rmtree(str(src))

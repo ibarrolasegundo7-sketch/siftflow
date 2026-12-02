@@ -150,7 +150,7 @@ class ExecutionBatch(BaseModel):
 
 
 class ImportConfigPayload(BaseModel):
-    version: str = "1.3.0-beta.2"
+    version: str = "1.3.0-beta.3"
     confirm_destructive: bool = False
     folders: list[WatchFolder] = Field(default_factory=list)
     rules: list[Rule] = Field(default_factory=list)

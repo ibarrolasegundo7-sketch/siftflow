@@ -1,12 +1,11 @@
 import os
-import shutil
 import stat
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from siftflow.core.atomic_fs import atomic_copy_exclusive, atomic_move_no_clobber
+from siftflow.core.atomic_fs import atomic_move_no_clobber
 from siftflow.core.authorization import compute_rules_digest
 from siftflow.core.backups import find_orphaned_backups
 from siftflow.core.executor import run_rules
@@ -14,7 +13,6 @@ from siftflow.core.integrity import compute_path_digest
 from siftflow.core.models import (
     Action,
     ActionType,
-    CollisionPolicy,
     Condition,
     ConditionType,
     ExecutionBatch,

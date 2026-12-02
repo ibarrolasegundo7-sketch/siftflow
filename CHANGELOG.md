@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0-beta.3] - 2026-12-02
+
+### Fixed (P0 & P1 Stabilization)
+- **P0-1 (Undo Retry Ownership Bypass):** Removed `pre_status` dependency from `_verify_dest_ownership()` so failed/conflicted operations with `dest_published=False` never delete or move external files on any retry.
+- **P0-2 (Pending Recovery Ownership):** Pending `MOVE`/`RENAME`/`TRASH` recovery now requires persistent `(dest_dev, dest_ino)` ownership or verified same-inode kernel hardlink identity before removing an incomplete destination; matching SHA-256 alone marks `conflict` and preserves both files.
+- **P0-3 (Recovery Invariants):** Enforced all five safety invariants across retries, conflict states, and ambiguous recoveries.
+- **P1-1 (Immutable Rule Snapshot):** `executor.py` snapshots folders and enabled rules into immutable deep-copied tuples prior to `require_destructive_authorization()` and never re-queries rules mid-batch.
+- **P1-2 (Collision Retry WAL Persistence):** Persists every alternative `attempt_dest` and `exec_prepared` state before attempting execution during `RENAME_COUNTER` retries.
+- **P1-3 (Pre/Post-Resolve Symlink/Junction Validation):** Added `assert_no_symlink_or_junction_in_chain()` validating ancestor chains before and after `Path.resolve()`.
+- **P1-4 (TOCTOU Hardening & Platform Limits):** Added `os.fstat` vs `lstat` inode checks in `atomic_copy_exclusive`, `staging_verified` stage-inode WAL persistence in `atomic_replace_with_stage`, and explicit cross-platform limit documentation.
+- **P1-5 (Consistent SQLite Migration Backups):** Switched `_backup_database()` to `sqlite3.Connection.backup()` with `PRAGMA integrity_check` and per-operation migration verification.
+- **P1-6 & P2:** Verified backup preservation on interrupted recovery, cleaned static lint findings, and measured 57.2% production-only coverage (`recovery.py` 73.2%, `atomic_fs.py` 71.2%) across 62/62 passing tests.
+
 All notable changes to SiftFlow will be documented in this file.
 
 ## [1.3.0-beta.2] - 2026-12-02 (Stabilization Beta)

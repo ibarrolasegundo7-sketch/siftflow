@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .atomic_fs import atomic_copy_exclusive, atomic_move_no_clobber, atomic_replace_with_stage, read_fs_identity
-from .authorization import compute_rules_digest, require_destructive_authorization
+from .authorization import require_destructive_authorization
 from .backups import create_exclusive_backup, restore_backup_idempotent
 from .integrity import compute_path_digest, sha256_single_file
 from .locking import execution_lock
@@ -37,6 +37,17 @@ _compute_path_digest = compute_path_digest
 _sha256_single_file = sha256_single_file
 _restore_backup_safely = restore_backup_idempotent
 
+__all__ = [
+    "DEFAULT_STABILITY_SECONDS",
+    "_compute_path_digest",
+    "_restore_backup_safely",
+    "_sha256_single_file",
+    "migrate_legacy_batches",
+    "recover_interrupted_batches",
+    "run_rules",
+    "undo_batch",
+]
+
 
 def migrate_legacy_batches(storage: Storage) -> int:
     """
@@ -62,6 +73,14 @@ def migrate_legacy_batches(storage: Storage) -> int:
                             op.source_sha256 = new_digest
                             op.hash_version = "v2:manifest"
                             changed = True
+                        if op.action_type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH):
+                            if not op.dest_published or op.dest_dev is None or op.dest_ino is None:
+                                try:
+                                    op.dest_dev, op.dest_ino, op.dest_ctime_ns = read_fs_identity(target)
+                                    op.dest_published = True
+                                    changed = True
+                                except OSError:
+                                    pass
                 elif target.exists() and target.is_dir() and op.hash_version != "v1:legacy_dir":
                     if compute_path_digest(target) != op.source_sha256:
                         op.hash_version = "v1:legacy_dir"
@@ -115,18 +134,31 @@ def _run_rules_locked(
     if backups_dir is None:
         backups_dir = data_dir_resolved / "backups"
 
-    folders = (
+    raw_folders = (
         [f for f in [storage.get_folder(folder_id)] if f is not None]
         if folder_id
         else storage.list_folders()
     )
+    folders = tuple(
+        fld.model_copy(deep=True) if hasattr(fld, "model_copy") else fld.copy(deep=True)
+        for fld in raw_folders
+    )
+    rules_by_folder: dict[str, tuple[Rule, ...]] = {}
+    for fld in folders:
+        if fld.enabled:
+            rules_by_folder[fld.id] = tuple(
+                (r.model_copy(deep=True) if hasattr(r, "model_copy") else r.copy(deep=True))
+                for r in storage.list_rules(fld.id)
+                if r.enabled
+            )
 
     if not dry_run:
-        active_rules: list[Rule] = []
-        for fld in folders:
-            if fld.enabled:
-                active_rules.extend(r for r in storage.list_rules(fld.id) if r.enabled)
-        require_destructive_authorization(active_rules, allow_destructive=allow_destructive, authorized_rules_digest=authorized_rules_digest)
+        active_rules = [r for fld in folders if fld.enabled for r in rules_by_folder.get(fld.id, ())]
+        require_destructive_authorization(
+            active_rules,
+            allow_destructive=allow_destructive,
+            authorized_rules_digest=authorized_rules_digest,
+        )
 
     batch_id = f"bat_{uuid.uuid4().hex[:10]}"
     timestamp = datetime.now(timezone.utc).isoformat()
@@ -155,7 +187,7 @@ def _run_rules_locked(
         except OSError:
             continue
 
-        rules = [r for r in storage.list_rules(folder.id) if r.enabled]
+        rules = rules_by_folder.get(folder.id, ())
         if not rules:
             continue
 
@@ -409,8 +441,19 @@ def _run_rules_locked(
                                     if tmp_zip.exists():
                                         tmp_zip.unlink()
                             else:
+                                def _record_stage(ident: tuple[int, int, int]) -> None:
+                                    op.dest_dev, op.dest_ino, op.dest_ctime_ns = ident
+                                    op.dest_published = True
+                                    op.status = "staging_verified"
+                                    storage.save_operation(batch, op)
+
                                 op.dest_dev, op.dest_ino, op.dest_ctime_ns = atomic_replace_with_stage(
-                                    current_src, final_dest, src_sha, orig_dest_sha, is_move=is_mv
+                                    current_src,
+                                    final_dest,
+                                    src_sha,
+                                    orig_dest_sha,
+                                    is_move=is_mv,
+                                    on_stage_ready=_record_stage,
                                 )
                                 op.dest_published = True
                                 if is_mv:
@@ -420,6 +463,10 @@ def _run_rules_locked(
                             # No-clobber atomic execution (retry RENAME_COUNTER on concurrent FileExistsError)
                             attempt_dest = final_dest
                             for _retry in range(16):
+                                if _retry > 0:
+                                    op.destination_path = str(attempt_dest)
+                                    op.status = "exec_prepared"
+                                    storage.save_operation(batch, op)
                                 try:
                                     if action.type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH):
                                         op.dest_dev, op.dest_ino, op.dest_ctime_ns = atomic_move_no_clobber(current_src, attempt_dest, src_sha)

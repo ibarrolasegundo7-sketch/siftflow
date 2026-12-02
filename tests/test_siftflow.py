@@ -1,5 +1,4 @@
 import os
-import shutil
 import sys
 import tempfile
 import threading
@@ -847,7 +846,9 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                     action_type=ActionType.MOVE,
                     size_bytes=14,
                     status="executed",
+                    hash_version="v1:raw_file",
                     source_sha256=raw_sha,
+                    dest_published=True,
                 )
             ],
         )
@@ -858,7 +859,8 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertEqual(src.read_text(encoding="utf-8"), "LEGACY_V1_DATA")
 
     def test_reg_6_cli_centralized_import_validation(self):
-        import json, subprocess
+        import json
+        import subprocess
         cfg = self.base / "bad_import.json"
         cfg.write_text(json.dumps({
             "folders": [{"id": "f1", "name": "DL", "path": str(self.watch_dir)}],

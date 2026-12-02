@@ -56,6 +56,28 @@ def is_symlink_or_junction(path: Path) -> bool:
     return False
 
 
+def assert_no_symlink_or_junction_in_chain(path: Path, label: str = "Path") -> Path:
+    """
+    Validate symlinks and NTFS junctions BOTH before and after resolving the path,
+    preventing symlinked ancestors from silently redirecting operations.
+    """
+    for candidate in (path, *path.parents):
+        try:
+            if is_symlink_or_junction(candidate):
+                raise ValueError(f"{label} or ancestor cannot be a symlink or junction: {candidate}")
+        except PermissionError as exc:
+            raise PermissionError(f"Insufficient permissions to access '{candidate}': {exc}") from exc
+
+    resolved = path.resolve()
+    for candidate in (resolved, *resolved.parents):
+        try:
+            if is_symlink_or_junction(candidate):
+                raise ValueError(f"Resolved {label.lower()} or ancestor cannot be a symlink or junction: {candidate}")
+        except PermissionError as exc:
+            raise PermissionError(f"Insufficient permissions to access '{candidate}': {exc}") from exc
+    return resolved
+
+
 def is_forbidden_system_path(resolved: Path) -> bool:
     if resolved == resolved.parent:
         return True
@@ -77,15 +99,8 @@ def validate_watch_path(raw_path: str, data_dir: Path | None = None) -> Path:
     if not raw_path or not raw_path.strip():
         raise ValueError("Watch folder path cannot be empty")
     p = Path(raw_path).expanduser()
+    resolved = assert_no_symlink_or_junction_in_chain(p, label="Watch folder")
 
-    for candidate in (p, *p.parents):
-        try:
-            if is_symlink_or_junction(candidate):
-                raise ValueError(f"Watch folder or ancestor cannot be a symlink or junction: {candidate}")
-        except PermissionError as exc:
-            raise PermissionError(f"Insufficient permissions to access '{candidate}': {exc}") from exc
-
-    resolved = p.resolve()
     if is_forbidden_system_path(resolved):
         raise ValueError(f"Refusing system directory or subdirectory as watch folder: {resolved}")
 
@@ -104,8 +119,8 @@ def validate_destination_path(
     allowed_targets: list[str] | None = None,
 ) -> Path:
     """Validate destination paths (both relative and absolute) against security invariants."""
-    dest_resolved = dest.resolve()
-    src_resolved = src.resolve()
+    dest_resolved = assert_no_symlink_or_junction_in_chain(dest, label="Destination")
+    src_resolved = assert_no_symlink_or_junction_in_chain(src, label="Source")
 
     if is_forbidden_system_path(dest_resolved):
         raise ValueError(f"Refusing system directory as destination: {dest_resolved}")
@@ -115,10 +130,6 @@ def validate_destination_path(
     data_resolved = data_dir.resolve()
     if is_within(dest_resolved, data_resolved) and not is_within(dest_resolved, trash_resolved):
         raise ValueError(f"Refusing internal SiftFlow directory as destination: {dest_resolved}")
-
-    for candidate in (dest, *dest.parents):
-        if is_symlink_or_junction(candidate):
-            raise ValueError(f"Destination or ancestor cannot be a symlink or junction: {candidate}")
 
     # Prevent moving/copying a directory into itself
     if src.is_dir() and is_within(dest_resolved, src_resolved):
@@ -137,9 +148,7 @@ def validate_safe_deletion_target(target: Path, allowed_roots: list[Path] | None
     raw = str(target).strip()
     if not raw or raw in (".", ".."):
         raise ValueError(f"Refusing unsafe deletion target: '{raw}'")
-    if is_symlink_or_junction(target):
-        raise ValueError(f"Refusing deletion of symlink/junction: '{target}'")
-    resolved = target.resolve()
+    resolved = assert_no_symlink_or_junction_in_chain(target, label="Deletion target")
     if is_forbidden_system_path(resolved):
         raise ValueError(f"Refusing deletion of system directory: '{resolved}'")
     if resolved == Path.cwd().resolve():

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,9 +16,16 @@ def _backup_database(db_path: Path) -> Path | None:
     sha = sha256_single_file(db_path)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     bak = db_path.with_name(f"{db_path.name}.bak.{ts}.{sha[:8]}")
-    shutil.copy2(str(db_path), str(bak))
-    if sha256_single_file(bak) != sha:
-        raise RuntimeError(f"Database pre-migration backup failed verification: {bak}")
+    src_conn = sqlite3.connect(str(db_path), timeout=10.0)
+    bak_conn = sqlite3.connect(str(bak), timeout=10.0)
+    try:
+        src_conn.backup(bak_conn)
+        check = bak_conn.execute("PRAGMA integrity_check").fetchone()
+        if not check or check[0] != "ok":
+            raise RuntimeError(f"Database pre-migration backup failed integrity_check: {bak}")
+    finally:
+        bak_conn.close()
+        src_conn.close()
     return bak
 
 
@@ -105,7 +111,7 @@ def run_migrations(db_path: Path) -> None:
     finally:
         conn.close()
 
-    # Create verified pre-migration DB backup when upgrading an existing DB
+    # Create consistent online SQLite backup before upgrading an existing DB
     if existed_before:
         _backup_database(db_path)
 
@@ -127,6 +133,7 @@ def run_migrations(db_path: Path) -> None:
         # Migration v2 -> v3: safely normalize legacy operations_json into batch_operations
         batch_rows = conn.execute("SELECT batch_id, operations_json FROM batches").fetchall()
         before_count = len(batch_rows)
+        expected_ops_by_batch: dict[str, list[dict]] = {}
 
         for br in batch_rows:
             bid = br["batch_id"]
@@ -139,6 +146,7 @@ def run_migrations(db_path: Path) -> None:
             raw_ops = json.loads(br["operations_json"] or "[]")
             seen_indices: set[int] = set()
             next_idx = 0
+            normalized_ops: list[dict] = []
             for raw_op in raw_ops:
                 idx = raw_op.get("op_index")
                 if not isinstance(idx, int) or idx in seen_indices:
@@ -156,14 +164,52 @@ def run_migrations(db_path: Path) -> None:
                         # Legacy raw file SHA-256 (never assume directory hash is safe)
                         raw_op["hash_version"] = "v1:raw_file"
 
+                # Conservative legacy ownership: only executed MOVE/RENAME/TRASH with raw hash
+                if "dest_published" not in raw_op:
+                    if (
+                        raw_op.get("status") == "executed"
+                        and raw_op.get("action_type") in ("move", "rename", "trash")
+                        and raw_op.get("hash_version") == "v1:raw_file"
+                    ):
+                        raw_op["dest_published"] = True
+                    else:
+                        raw_op["dest_published"] = False
+
                 conn.execute(
                     "INSERT OR IGNORE INTO batch_operations (batch_id, op_index, op_json) VALUES (?, ?, ?)",
                     (bid, idx, json.dumps(raw_op)),
                 )
+                normalized_ops.append(raw_op)
+            expected_ops_by_batch[bid] = normalized_ops
 
         after_count = conn.execute("SELECT COUNT(*) AS c FROM batches").fetchone()["c"]
         if after_count != before_count:
             raise RuntimeError("Migration verification failed: batch row count mismatch")
+
+        # Verify integrity and completeness of every migrated operation
+        for bid, expected_ops in expected_ops_by_batch.items():
+            migrated_rows = conn.execute(
+                "SELECT op_index, op_json FROM batch_operations WHERE batch_id = ? ORDER BY op_index ASC",
+                (bid,),
+            ).fetchall()
+            if len(migrated_rows) < len(expected_ops):
+                raise RuntimeError(
+                    f"Migration verification failed: operation count mismatch for batch '{bid}'"
+                )
+            by_idx = {int(r["op_index"]): json.loads(r["op_json"]) for r in migrated_rows}
+            for exp in expected_ops:
+                got = by_idx.get(exp["op_index"])
+                if not got:
+                    raise RuntimeError(f"Migration verification failed: missing op {exp['op_index']} in '{bid}'")
+                for field in ("action_type", "source_path", "destination_path", "source_sha256", "hash_version"):
+                    if got.get(field) != exp.get(field):
+                        raise RuntimeError(
+                            f"Migration verification failed: '{field}' mismatch in '{bid}' op {exp['op_index']}"
+                        )
+
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise RuntimeError("Migration verification failed: SQLite PRAGMA integrity_check did not return ok")
 
         conn.execute(
             "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
