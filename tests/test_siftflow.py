@@ -146,13 +146,11 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertEqual(batch.operations[0].status, "executed")
 
     def test_interruption_at_every_stage(self):
-        # Stage A & B: Crash right after WAL + backup before shutil.move completes
+        """Inject real un-caught SystemExit crashes at every stage WITHOUT manually mutating batch/op state."""
         out_dir = self.watch_dir / "Out"
         out_dir.mkdir()
         existing = out_dir / "doc.pdf"
-        existing.write_bytes(b"EXISTING_DATA")
         src = self.watch_dir / "doc.pdf"
-        src.write_bytes(b"NEW_DATA")
 
         folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
         self.storage.upsert_rule(
@@ -164,22 +162,43 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             )
         )
 
-        # Stage C: Crash right AFTER shutil.move completes, BEFORE SQLite marks 'executed'
+        # Stage 1: Crash right after WAL 'pending' + backup, BEFORE dest.unlink() and shutil.move()
+        existing.write_bytes(b"EXISTING_DATA")
+        src.write_bytes(b"NEW_DATA")
+        with patch("siftflow.core.executor.shutil.move", side_effect=SystemExit("CRASH_BEFORE_MOVE")):
+            with self.assertRaises(SystemExit):
+                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        # Verify state is genuinely 'in_progress' in SQLite without manual mutation
+        self.assertEqual(self.storage.list_interrupted_batches()[0].operations[0].status, "pending")
+        rec1 = recover_interrupted_batches(self.storage, auto_rollback=True)
+        self.assertEqual(rec1[0].state, "reverted")
+        self.assertEqual(src.read_bytes(), b"NEW_DATA")
+        self.assertEqual(existing.read_bytes(), b"EXISTING_DATA")
+
+        # Stage 2 (Critical regression): Crash AFTER dest was deleted (unlink), BEFORE shutil.move(src, dest)
+        # Original src STILL exists, dest was deleted, backup exists -> MUST restore backup to dest!
+        with patch("siftflow.core.executor.shutil.move", side_effect=SystemExit("CRASH_AFTER_DEST_UNLINK")):
+            with self.assertRaises(SystemExit):
+                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertTrue(src.exists())
+        self.assertFalse(existing.exists())
+        rec2 = recover_interrupted_batches(self.storage, auto_rollback=True)
+        self.assertEqual(rec2[0].state, "reverted")
+        self.assertEqual(src.read_bytes(), b"NEW_DATA")
+        self.assertTrue(existing.exists())
+        self.assertEqual(existing.read_bytes(), b"EXISTING_DATA")
+
+        # Stage 3: Crash AFTER shutil.move completes, BEFORE SQLite marks op 'executed'
         real_move = shutil.move
         def crash_after_move(s, d):
             real_move(s, d)
-            raise RuntimeError("Simulated power loss after move")
+            raise SystemExit("CRASH_AFTER_MOVE")
 
         with patch("siftflow.core.executor.shutil.move", side_effect=crash_after_move):
-            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
-        # Simulate process dying before marking completed
-        batch.state = "in_progress"
-        batch.operations[0].status = "pending"
-        self.storage.save_batch(batch)
-
-        recovered = recover_interrupted_batches(self.storage, auto_rollback=True)
-        self.assertEqual(len(recovered), 1)
-        self.assertEqual(recovered[0].state, "reverted")
+            with self.assertRaises(SystemExit):
+                run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        rec3 = recover_interrupted_batches(self.storage, auto_rollback=True)
+        self.assertEqual(rec3[0].state, "reverted")
         self.assertEqual(src.read_bytes(), b"NEW_DATA")
         self.assertEqual(existing.read_bytes(), b"EXISTING_DATA")
 
@@ -355,6 +374,130 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertIn("DRY-RUN", t("dry_run", "en"))
         self.assertEqual(create_tray_image().size, (64, 64))
 
+
+    def test_directory_integrity_and_overwrite_backup(self):
+        out_dir = self.watch_dir / "Target"
+        old_pkg = out_dir / "bundle"
+        old_pkg.mkdir(parents=True)
+        (old_pkg / "old.txt").write_text("OLD_DIR_CONTENT", encoding="utf-8")
+
+        src_pkg = self.watch_dir / "bundle"
+        (src_pkg / "sub").mkdir(parents=True)
+        (src_pkg / "sub" / "new.txt").write_text("NEW_DIR_CONTENT", encoding="utf-8")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Move Dir",
+                folder_id=folder.id,
+                conditions=[
+                    Condition(type=ConditionType.ITEM_TYPE, value="dir"),
+                    Condition(type=ConditionType.NAME_CONTAINS, value="bundle"),
+                ],
+                actions=[Action(type=ActionType.MOVE, target="Target", collision=CollisionPolicy.OVERWRITE)],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(batch.total_executed, 1)
+        self.assertIsNotNone(batch.operations[0].source_sha256)
+        self.assertIsNotNone(batch.operations[0].backup_sha256)
+
+        # Modify a file inside moved directory -> undo must refuse
+        (old_pkg / "sub" / "new.txt").write_text("TAMPERED", encoding="utf-8")
+        part = undo_batch(self.storage, batch.batch_id)
+        self.assertEqual(part.state, "partially_reverted")
+        self.assertIn("SHA-256 mismatch", part.operations[0].message)
+        # Backup must STILL exist after error!
+        self.assertTrue(Path(batch.operations[0].backup_path).exists())
+
+        # Force undo restores both directories cleanly
+        done = undo_batch(self.storage, batch.batch_id, force=True)
+        self.assertEqual(done.state, "reverted")
+        self.assertEqual((src_pkg / "sub" / "new.txt").read_text(encoding="utf-8"), "TAMPERED")
+        self.assertEqual((old_pkg / "old.txt").read_text(encoding="utf-8"), "OLD_DIR_CONTENT")
+
+    def test_backup_never_deleted_on_error(self):
+        out_dir = self.watch_dir / "Out"
+        out_dir.mkdir()
+        (out_dir / "item.txt").write_text("BACKUP_DATA", encoding="utf-8")
+        src = self.watch_dir / "item.txt"
+        src.write_text("NEW_DATA", encoding="utf-8")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Overwrite",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        b_path = Path(batch.operations[0].backup_path)
+        self.assertTrue(b_path.exists())
+
+        # Occupy src with a new file so undo_batch fails
+        src.write_text("OCCUPYING_SRC", encoding="utf-8")
+        res = undo_batch(self.storage, batch.batch_id)
+        self.assertEqual(res.state, "partially_reverted")
+        # Backup MUST still be preserved on disk!
+        self.assertTrue(b_path.exists())
+        self.assertEqual(b_path.read_text(encoding="utf-8"), "BACKUP_DATA")
+
+    def test_watchdog_dynamic_folder_sync_and_self_events(self):
+        class FakeObserver:
+            def __init__(self):
+                self.scheduled = {}
+                self.counter = 0
+            def schedule(self, handler, path, recursive=False):
+                self.counter += 1
+                token = f"w_{self.counter}"
+                self.scheduled[token] = (path, recursive)
+                return token
+            def unschedule(self, token):
+                self.scheduled.pop(token, None)
+
+        obs = FakeObserver()
+        watcher = FolderWatcher(self.storage, debounce_seconds=0.05)
+
+        f1 = self.storage.upsert_folder(WatchFolder(name="F1", path=str(self.watch_dir)))
+        watcher.sync_watches(obs, lambda fid: fid)
+        self.assertEqual(len(obs.scheduled), 1)
+
+        # Dynamically add second folder
+        d2 = self.base / "Second"
+        d2.mkdir()
+        f2 = self.storage.upsert_folder(WatchFolder(name="F2", path=str(d2), recursive=True))
+        watcher.sync_watches(obs, lambda fid: fid)
+        self.assertEqual(len(obs.scheduled), 2)
+
+        # Disable first folder -> dynamically unscheduled
+        f1.enabled = False
+        self.storage.upsert_folder(f1)
+        watcher.sync_watches(obs, lambda fid: fid)
+        self.assertEqual(len(obs.scheduled), 1)
+
+        # Self-event anti-loop check
+        self.storage.upsert_rule(build_rule_from_preset("preset_images_media", f2.id))
+        pic = d2 / "shot.png"
+        pic.write_bytes(b"png")
+        batches = watcher.poll_once()
+        self.assertEqual(len(batches), 1)
+        moved_dest = batches[0].operations[0].destination_path
+        self.assertTrue(watcher.is_self_event(moved_dest))
+
+    def test_desktop_app_serves_ui_and_assets(self):
+        token = "ui_test_token_987654321"
+        client = TestClient(create_app(db_path=self.db_path, api_token=token))
+        html_res = client.get("/")
+        self.assertEqual(html_res.status_code, 200)
+        self.assertIn(token, html_res.text)
+        self.assertEqual(client.get("/static/app.js").status_code, 200)
+        self.assertEqual(client.get("/static/styles.css").status_code, 200)
+        self.assertEqual(client.get("/static/logo.svg").status_code, 200)
+        rec_res = client.post("/api/recovery", headers={"X-SiftFlow-Token": token})
+        self.assertEqual(rec_res.status_code, 200)
+        self.assertEqual(rec_res.json()["recovered_count"], 0)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

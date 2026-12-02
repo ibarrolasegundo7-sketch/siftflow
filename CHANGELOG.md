@@ -3,18 +3,17 @@
 All notable changes to SiftFlow will be documented in this file.
 
 ## [1.2.0] - 2026-12-02
-### Fixed
-- **Windows `WinError 2` in `autostart.py`:** Uses `winreg.CreateKeyEx` when enabling and safely catches `FileNotFoundError` on `OpenKey`/`DeleteValue` when disabling on fresh Windows installations.
-- **True Write-Ahead Journal (WAL):** Operations are now persisted with `status="pending"` and pre-overwrite backups **before** mutating any file on disk.
-- **SHA-256 Validation in Undo:** `undo_batch` verifies `source_sha256`, `dest_sha256`, and `backup_sha256` before moving, deleting, or restoring any file, refusing to clobber externally modified files.
-- **Partial Recovery States:** Failed undo passes mark `state="partially_reverted"` with `reverted=False` so safe retries can complete without losing track of remaining items.
-- **Watchdog Event Debouncing:** Replaced dropping cooldown with trailing-edge `threading.Timer` + `pending_rerun` queue so rapid file events are never lost.
-- **Mutual Exclusion:** Added cross-platform `execution_lock` (thread `RLock` + `fcntl`/`msvcrt` file lock) across Watchdog, CLI, and API.
-- **Security Hardening:** Ignored symlinks in scans/archives, blocked path traversal (`..`) in relative targets and renames, and validated `/api/import` payloads against unsafe system paths.
-- **Release Checksums:** `.github/workflows/release.yml` now generates `SHA256SUMS.txt` alongside `siftflow-windows-x64.exe` and `SiftFlow-x86_64.AppImage`.
+### Fixed & Hardened
+- **Pending Operation Backup Recovery:** When a crash occurs after deleting the destination and before moving the source, `undo_batch` / `recover_interrupted_batches` now restores `backup_path` back to `dest` instead of deleting the backup.
+- **Directory Tree Integrity:** `_compute_path_digest()` computes deterministic SHA-256 digests over entire directory trees (and directory backups), validated during `undo_batch`.
+- **Zero Accidental Backup Deletion:** Backups are never unlinked on error; `_restore_backup_safely()` preserves `backup_path` if destination restoration fails.
+- **Dynamic Watchdog Folder Sync & Self-Event Filtering:** `FolderWatcher.sync_watches()` dynamically adds/updates/removes Watchdog observers on folder changes, and `is_self_event()` filters SiftFlow's own file mutations.
+- **Windows `WinError 2` & `WinError 32` Fixes:** `autostart.py` uses `winreg.CreateKeyEx` and safe `FileNotFoundError` handling; `storage.py` closes every SQLite connection cleanly.
+- **True Write-Ahead Journal (WAL), Mutual Exclusion & Security:** WAL entries persisted before mutation, cross-platform `execution_lock`, symlink/path-traversal guards, strict `/api/import` validation, and `X-SiftFlow-Token` API protection.
+- **Release Checksums:** `.github/workflows/release.yml` generates `SHA256SUMS.txt` alongside `siftflow-windows-x64.exe` and `SiftFlow-x86_64.AppImage`.
 
 ## [1.1.0] - 2026-12-02
-- Closed SQLite connections (`WinError 32`), Dry-Run collision parity, API token auth, Desktop/Tray/Autostart, and ES/EN i18n.
+- Desktop app (`siftflow-gui`), system tray (`pystray`), autostart, ES/EN i18n, and Dry-Run collision parity.
 
 ## [1.0.0] - 2026-12-02
 - Initial release.

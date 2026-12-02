@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .executor import run_rules
 from .models import ExecutionBatch
@@ -19,8 +20,8 @@ except ImportError:
 
 class FolderWatcher:
     """
-    Cross-platform folder watcher with Watchdog trailing-edge debounce
-    (zero lost events during cooldown) and automatic polling fallback.
+    Cross-platform folder watcher with dynamic Watchdog folder syncing,
+    trailing-edge debounce (zero lost events), and self-event anti-loop filtering.
     """
 
     def __init__(
@@ -40,6 +41,8 @@ class FolderWatcher:
         self._timers: dict[str, threading.Timer] = {}
         self._running_folders: set[str] = set()
         self._pending_rerun: set[str] = set()
+        self._self_paths: dict[str, float] = {}
+        self._active_watches: dict[str, tuple[str, bool, Any]] = {}
         self._lock = threading.Lock()
 
     @property
@@ -56,9 +59,29 @@ class FolderWatcher:
     def is_paused(self) -> bool:
         return self._paused.is_set()
 
-    def schedule_folder_event(self, folder_id: str) -> None:
-        """Trailing-edge debounce: never drops events arriving while a run is active."""
+    def _record_self_paths(self, batch: ExecutionBatch) -> None:
+        expiry = time.monotonic() + max(2.0, self.debounce_seconds * 4)
+        with self._lock:
+            for op in batch.operations:
+                if op.status == "executed":
+                    if op.source_path:
+                        self._self_paths[str(Path(op.source_path).resolve())] = expiry
+                    if op.destination_path:
+                        self._self_paths[str(Path(op.destination_path).resolve())] = expiry
+
+    def is_self_event(self, raw_path: str) -> bool:
+        now = time.monotonic()
+        res = str(Path(raw_path).resolve())
+        with self._lock:
+            expired = [k for k, exp in self._self_paths.items() if exp < now]
+            for k in expired:
+                self._self_paths.pop(k, None)
+            return res in self._self_paths
+
+    def schedule_folder_event(self, folder_id: str, event_path: str | None = None) -> None:
         if self._paused.is_set() or self._stop_event.is_set():
+            return
+        if event_path and self.is_self_event(event_path):
             return
         with self._lock:
             if folder_id in self._running_folders:
@@ -81,6 +104,7 @@ class FolderWatcher:
 
         try:
             batch = run_rules(self.storage, folder_id=folder_id, dry_run=False)
+            self._record_self_paths(batch)
             if batch.operations and self.on_batch:
                 self.on_batch(batch)
         finally:
@@ -92,6 +116,32 @@ class FolderWatcher:
                     rerun = True
             if rerun and not self._stop_event.is_set():
                 self.schedule_folder_event(folder_id)
+
+    def sync_watches(self, observer: Any, handler_factory: Callable[[str], Any]) -> None:
+        """Dynamically add, update, or remove Watchdog watches as folders change in Storage."""
+        desired: dict[str, tuple[str, bool]] = {}
+        for folder in self.storage.list_folders():
+            if not folder.enabled:
+                continue
+            fpath = Path(folder.path).expanduser().resolve()
+            if fpath.exists() and fpath.is_dir():
+                desired[folder.id] = (str(fpath), folder.recursive)
+
+        # Unschedule removed or changed watches
+        for fid in list(self._active_watches.keys()):
+            old_path, old_rec, watch_handle = self._active_watches[fid]
+            if fid not in desired or desired[fid] != (old_path, old_rec):
+                try:
+                    observer.unschedule(watch_handle)
+                except Exception:
+                    pass
+                self._active_watches.pop(fid, None)
+
+        # Schedule new or updated watches
+        for fid, (fpath_str, rec) in desired.items():
+            if fid not in self._active_watches:
+                watch_handle = observer.schedule(handler_factory(fid), fpath_str, recursive=rec)
+                self._active_watches[fid] = (fpath_str, rec, watch_handle)
 
     def _scan_snapshot(self, folder_path: Path, recursive: bool) -> dict[str, float]:
         snap: dict[str, float] = {}
@@ -119,6 +169,7 @@ class FolderWatcher:
             prev = self._snapshots.get(folder.id)
             if prev is None or current != prev:
                 batch = run_rules(self.storage, folder_id=folder.id, dry_run=False)
+                self._record_self_paths(batch)
                 self._snapshots[folder.id] = self._scan_snapshot(fpath, folder.recursive)
                 if batch.operations:
                     batches.append(batch)
@@ -141,19 +192,15 @@ class FolderWatcher:
                     src = Path(event.src_path)
                     if src.name.startswith("."):
                         return
-                    watcher_ref.schedule_folder_event(self.folder_id)
+                    watcher_ref.schedule_folder_event(self.folder_id, event_path=event.src_path)
 
-            for folder in self.storage.list_folders():
-                if not folder.enabled:
-                    continue
-                fpath = Path(folder.path).expanduser()
-                if fpath.exists() and fpath.is_dir():
-                    observer.schedule(_Handler(folder.id), str(fpath), recursive=folder.recursive)
-
+            self.sync_watches(observer, lambda fid: _Handler(fid))
             observer.start()
             try:
                 while not self._stop_event.is_set():
                     self._stop_event.wait(self.interval_seconds)
+                    if not self._stop_event.is_set():
+                        self.sync_watches(observer, lambda fid: _Handler(fid))
             finally:
                 observer.stop()
                 observer.join(timeout=5)
