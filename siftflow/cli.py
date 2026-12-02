@@ -11,9 +11,11 @@ from rich.table import Table
 
 from . import __version__
 from .autostart import is_autostart_enabled, set_autostart
-from .core.executor import recover_interrupted_batches, run_rules, undo_batch
+from .core.executor import DEFAULT_STABILITY_SECONDS, recover_interrupted_batches, run_rules, undo_batch
 from .core.i18n import t
+from .core.models import ImportConfigPayload
 from .core.presets import PRESET_CATALOG
+from .core.security import has_destructive_actions, validate_import_payload
 from .core.storage import Storage
 from .core.watcher import FolderWatcher
 from .desktop import main as desktop_main
@@ -36,7 +38,18 @@ def cmd_gui(_: argparse.Namespace) -> None:
 
 def cmd_run(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
-    batch = run_rules(storage, folder_id=args.folder_id, dry_run=args.dry_run)
+    if not args.dry_run and not args.yes:
+        rules = [r for r in storage.list_rules(folder_id=args.folder_id) if r.enabled]
+        if has_destructive_actions(rules):
+            console.print("[red]Error:[/] Active rules contain destructive actions (trash/overwrite). Pass --yes to confirm.")
+            sys.exit(2)
+
+    batch = run_rules(
+        storage,
+        folder_id=args.folder_id,
+        dry_run=args.dry_run,
+        stability_seconds=max(0.0, args.stability_seconds),
+    )
     mode = f"[yellow]{t('dry_run', args.lang)}[/]" if batch.dry_run else f"[green]{t('executed', args.lang)}[/]"
     console.print(
         f"{mode} Batch [bold]{batch.batch_id}[/] — Scanned: {batch.total_scanned}, "
@@ -60,7 +73,12 @@ def cmd_watch(args: argparse.Namespace) -> None:
     def _on_batch(batch):
         console.print(f"[cyan]Batch {batch.batch_id}[/]: {batch.total_executed} operations executed.")
 
-    watcher = FolderWatcher(storage, interval_seconds=args.interval, on_batch=_on_batch)
+    watcher = FolderWatcher(
+        storage,
+        interval_seconds=args.interval,
+        stability_seconds=max(0.0, args.stability_seconds),
+        on_batch=_on_batch,
+    )
     console.print(f"[bold green]{t('watcher_start', args.lang, backend=watcher.backend_name, interval=args.interval)}[/]")
     try:
         watcher.start_blocking()
@@ -119,8 +137,16 @@ def cmd_export(args: argparse.Namespace) -> None:
 
 def cmd_import(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
-    payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
-    res = storage.import_config(payload)
+    raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    if args.yes:
+        raw["confirm_destructive"] = True
+    payload = ImportConfigPayload(**raw)
+    try:
+        validate_import_payload(payload)
+    except ValueError as exc:
+        console.print(f"[red]Error:[/] {exc}")
+        sys.exit(2)
+    res = storage.import_config(payload.model_dump() if hasattr(payload, "model_dump") else payload.dict())
     console.print(f"[green]Imported[/] {res['folders']} folders and {res['rules']} rules.")
 
 
@@ -142,10 +168,13 @@ def main() -> None:
     p_run = sub.add_parser("run", help="Run automation rules once")
     p_run.add_argument("--folder-id", default=None)
     p_run.add_argument("--dry-run", action="store_true", help="Simulate without modifying files")
+    p_run.add_argument("--stability-seconds", type=float, default=DEFAULT_STABILITY_SECONDS)
+    p_run.add_argument("--yes", action="store_true", help="Confirm destructive rules (trash/overwrite)")
     p_run.set_defaults(func=cmd_run)
 
     p_watch = sub.add_parser("watch", help="Watch folders continuously")
     p_watch.add_argument("--interval", type=float, default=1.5)
+    p_watch.add_argument("--stability-seconds", type=float, default=DEFAULT_STABILITY_SECONDS)
     p_watch.set_defaults(func=cmd_watch)
 
     p_undo = sub.add_parser("undo", help="Revert an executed batch")
@@ -168,6 +197,7 @@ def main() -> None:
 
     p_imp = sub.add_parser("import", help="Import folders and rules from JSON")
     p_imp.add_argument("input")
+    p_imp.add_argument("--yes", action="store_true", help="Confirm destructive rules (trash/overwrite)")
     p_imp.set_defaults(func=cmd_import)
 
     args = parser.parse_args()

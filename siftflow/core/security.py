@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-import os
 import stat
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from .models import ActionType, CollisionPolicy, ImportConfigPayload, Rule
 from .storage import get_default_data_dir
+
+if TYPE_CHECKING:
+    pass
 
 FORBIDDEN_SYSTEM_PATHS = {
     "/",
@@ -25,6 +29,14 @@ FORBIDDEN_SYSTEM_PATHS = {
     "c:\\program files",
     "c:\\program files (x86)",
 }
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
 
 
 def is_symlink_or_junction(path: Path) -> bool:
@@ -52,22 +64,16 @@ def validate_watch_path(raw_path: str, data_dir: Path | None = None) -> Path:
     resolved = p.resolve()
     if resolved == resolved.parent:
         raise ValueError(f"Refusing filesystem root as watch folder: {resolved}")
-    norm = str(resolved).rstrip("/\\").lower()
-    if not norm:
-        norm = "/"
+    norm = str(resolved).rstrip("/\\").lower() or "/"
     if norm in FORBIDDEN_SYSTEM_PATHS:
         raise ValueError(f"Refusing system directory as watch folder: {resolved}")
     internal = (data_dir or get_default_data_dir()).resolve()
-    try:
-        resolved.relative_to(internal)
+    if _is_within(resolved, internal):
         raise ValueError("Cannot watch SiftFlow internal data directory")
-    except ValueError:
-        pass
     return resolved
 
 
 def validate_safe_deletion_target(target: Path, allowed_roots: list[Path] | None = None) -> Path:
-    """Hard guard before any unlink/rmtree: forbid empty paths, CWD, roots, and symlinks."""
     raw = str(target).strip()
     if not raw or raw in (".", ".."):
         raise ValueError(f"Refusing unsafe deletion target: '{raw}'")
@@ -78,7 +84,7 @@ def validate_safe_deletion_target(target: Path, allowed_roots: list[Path] | None
         raise ValueError(f"Refusing deletion of filesystem root: '{resolved}'")
     if resolved == Path.cwd().resolve():
         raise ValueError(f"Refusing deletion of current working directory: '{resolved}'")
-    norm = str(resolved).rstrip("/\\").lower()
+    norm = str(resolved).rstrip("/\\").lower() or "/"
     if norm in FORBIDDEN_SYSTEM_PATHS:
         raise ValueError(f"Refusing deletion of system directory: '{resolved}'")
     if allowed_roots is not None:
@@ -87,9 +93,20 @@ def validate_safe_deletion_target(target: Path, allowed_roots: list[Path] | None
     return resolved
 
 
-def _is_within(child: Path, parent: Path) -> bool:
-    try:
-        child.relative_to(parent)
-        return True
-    except ValueError:
-        return False
+def has_destructive_actions(rules: list[Rule]) -> bool:
+    return any(
+        a.type == ActionType.TRASH or a.collision == CollisionPolicy.OVERWRITE
+        for r in rules
+        for a in r.actions
+    )
+
+
+def validate_import_payload(payload: ImportConfigPayload, data_dir: Path | None = None) -> None:
+    if len(payload.folders) > 100 or len(payload.rules) > 500:
+        raise ValueError("Import payload exceeds safety limits")
+    for f in payload.folders:
+        validate_watch_path(f.path, data_dir=data_dir)
+    if has_destructive_actions(payload.rules) and not payload.confirm_destructive:
+        raise ValueError(
+            "Import contains destructive rules (trash/overwrite); explicit confirmation required"
+        )

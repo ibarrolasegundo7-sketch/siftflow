@@ -257,7 +257,7 @@ async function runEngine(dryRun) {
     }
   }
   try {
-    const batch = await api("/api/execute", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) });
+    const batch = await api("/api/execute", { method: "POST", body: JSON.stringify({ dry_run: dryRun, stability_seconds: parseFloat(document.getElementById("stability-seconds")?.value || "0.25") }) });
     if (dryRun) {
       switchTab("simulator");
       document.getElementById("sim-summary").textContent = `Scanned: ${batch.total_scanned} · Matched: ${batch.total_matched} · Operations: ${batch.operations.length}`;

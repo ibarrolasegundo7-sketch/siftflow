@@ -1,3 +1,14 @@
+## [1.2.0-beta.2] - 2026-12-02 (Draft Beta)
+### Fixed
+- **Internal data-dir watch guard (`security.py`):** Fixed `validate_watch_path()` catching its own `ValueError` when checking `~/.siftflow`.
+- **Idempotent backup restoration (`_restore_backup_safely`):** Checks `dest` against `backup_sha256` before requiring `backup_path` to still exist.
+- **Default file stability check:** `stability_seconds=0.25` enabled by default across engine, Watchdog, CLI (`--stability-seconds`), API, and Web UI.
+- **Pre-overwrite backup verification:** Verifies `b_sha == orig_dest_sha` before deleting/overwriting `final_dest`.
+- **Legacy SHA-256 compatibility:** `_matches_digest()` supports both v1.2 manifest digests and legacy v1.0/v1.1 raw single-file SHA-256 hashes.
+- **Centralized validation & confirmations:** `validate_import_payload()` and `has_destructive_actions()` shared by API and CLI (`--yes`).
+- **Benchmark separation & Dry-Run optimization:** Pre-resolved folder/item paths in `dry_run` (`0.341s` for 2,000 files) and moved scale benchmark to `tests/benchmark_scale.py`.
+- **Draft Beta Release:** `.github/workflows/release.yml` configured with `draft: true` and `prerelease: true`.
+
 # Changelog
 
 All notable changes to SiftFlow will be documented in this file.

@@ -31,7 +31,7 @@ class FolderWatcher:
         storage: Storage,
         interval_seconds: float = 1.5,
         debounce_seconds: float = 0.5,
-        stability_seconds: float = 0.0,
+        stability_seconds: float = 0.25,
         on_batch: Callable[[ExecutionBatch], None] | None = None,
     ) -> None:
         self.storage = storage

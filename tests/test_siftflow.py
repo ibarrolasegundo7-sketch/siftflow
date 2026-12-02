@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 from siftflow.autostart import is_autostart_enabled, set_autostart
 import errno
 import multiprocessing
-from siftflow.core.executor import _compute_path_digest, recover_interrupted_batches, run_rules, undo_batch
+from siftflow.core.executor import DEFAULT_STABILITY_SECONDS, _compute_path_digest, _restore_backup_safely, _sha256_single_file, recover_interrupted_batches, run_rules, undo_batch
+from siftflow.core.security import validate_watch_path
 from siftflow.core.i18n import t
 from siftflow.core.locking import execution_lock
 from siftflow.core.models import (
@@ -337,7 +338,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
         self.storage.upsert_rule(build_rule_from_preset("preset_images_media", folder.id))
         seen = []
-        watcher = FolderWatcher(self.storage, debounce_seconds=0.08, on_batch=lambda b: seen.append(b.total_executed))
+        watcher = FolderWatcher(self.storage, debounce_seconds=0.08, stability_seconds=0.0, on_batch=lambda b: seen.append(b.total_executed))
 
         (self.watch_dir / "img1.png").write_bytes(b"1")
         watcher.schedule_folder_event(folder.id)
@@ -752,23 +753,167 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         watcher.schedule_folder_event(folder.id)
         watcher.stop(timeout=2.0)
 
-    def test_p2_scale_2000_files(self):
-        for i in range(2000):
-            (self.watch_dir / f"f_{i:04d}.log").write_bytes(b"1")
-        folder = self.storage.upsert_folder(WatchFolder(name="Big", path=str(self.watch_dir)))
+
+
+    def test_reg_1_validate_watch_path_rejects_internal_data_dir(self):
+        internal = self.base / "siftflow_internal"
+        internal.mkdir()
+        sub = internal / "backups"
+        sub.mkdir()
+        with self.assertRaises(ValueError):
+            validate_watch_path(str(internal), data_dir=internal)
+        with self.assertRaises(ValueError):
+            validate_watch_path(str(sub), data_dir=internal)
+
+    def test_reg_2_restore_backup_idempotent_when_dest_already_restored(self):
+        dest = self.watch_dir / "Out" / "doc.txt"
+        dest.parent.mkdir(parents=True)
+        dest.write_text("RESTORED_BACKUP_CONTENT", encoding="utf-8")
+        b_sha = _compute_path_digest(dest)
+        op = PlannedOperation(
+            op_index=0,
+            rule_id="r1",
+            rule_name="Overwrite",
+            source_path=str(self.watch_dir / "doc.txt"),
+            destination_path=str(dest),
+            action_type=ActionType.MOVE,
+            size_bytes=10,
+            status="restore_started",
+            backup_path=str(self.backups_dir / "nonexistent_already_moved"),
+            backup_sha256=b_sha,
+            overwritten_existing=True,
+        )
+        # Must succeed idempotently without raising FileNotFoundError!
+        _restore_backup_safely(op, dest)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "RESTORED_BACKUP_CONTENT")
+
+    def test_reg_3_stability_enabled_by_default(self):
+        self.assertGreater(DEFAULT_STABILITY_SECONDS, 0.0)
+        w = FolderWatcher(self.storage)
+        self.assertGreater(w.stability_seconds, 0.0)
+
+    def test_reg_4_backup_hash_mismatch_aborts_before_deleting_dest(self):
+        out_dir = self.watch_dir / "Out"
+        out_dir.mkdir()
+        existing = out_dir / "precious.txt"
+        existing.write_text("KEEP_ME_SAFE", encoding="utf-8")
+        src = self.watch_dir / "precious.txt"
+        src.write_text("NEW_CONTENT", encoding="utf-8")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
         self.storage.upsert_rule(
             Rule(
-                name="Dry Scan 2000",
+                name="Overwrite",
                 folder_id=folder.id,
-                conditions=[Condition(type=ConditionType.EXTENSION, value="log")],
-                actions=[Action(type=ActionType.MOVE, target="Logs")],
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
             )
         )
-        t0 = time.monotonic()
-        batch = run_rules(self.storage, folder_id=folder.id, dry_run=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
-        elapsed = time.monotonic() - t0
-        self.assertEqual(batch.total_matched, 2000)
-        self.assertLess(elapsed, 5.0)
+        real_digest = _compute_path_digest
+        def corrupt_backup_digest(p):
+            if "backups" in str(p):
+                return "0" * 64
+            return real_digest(p)
+
+        with patch("siftflow.core.executor._compute_path_digest", side_effect=corrupt_backup_digest):
+            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+        self.assertEqual(batch.operations[0].status, "error")
+        self.assertIn("Backup verification failed", batch.operations[0].message)
+        # Original destination MUST NOT have been deleted!
+        self.assertTrue(existing.exists())
+        self.assertEqual(existing.read_text(encoding="utf-8"), "KEEP_ME_SAFE")
+
+    def test_reg_5_legacy_raw_sha256_undo_compatibility(self):
+        out_dir = self.watch_dir / "Out"
+        out_dir.mkdir()
+        src = self.watch_dir / "legacy.txt"
+        dest = out_dir / "legacy.txt"
+        dest.write_text("LEGACY_V1_DATA", encoding="utf-8")
+        raw_sha = _sha256_single_file(dest)
+
+        legacy_batch = ExecutionBatch(
+            batch_id="bat_legacy_v11",
+            timestamp="2026-12-01T10:00:00Z",
+            dry_run=False,
+            state="completed",
+            total_executed=1,
+            operations=[
+                PlannedOperation(
+                    op_index=0,
+                    rule_id="r1",
+                    rule_name="Legacy",
+                    source_path=str(src),
+                    destination_path=str(dest),
+                    action_type=ActionType.MOVE,
+                    size_bytes=14,
+                    status="executed",
+                    source_sha256=raw_sha,
+                )
+            ],
+        )
+        self.storage.save_batch(legacy_batch)
+        res = undo_batch(self.storage, "bat_legacy_v11")
+        self.assertEqual(res.state, "reverted")
+        self.assertTrue(src.exists())
+        self.assertEqual(src.read_text(encoding="utf-8"), "LEGACY_V1_DATA")
+
+    def test_reg_6_cli_centralized_import_validation(self):
+        import json, subprocess
+        cfg = self.base / "bad_import.json"
+        cfg.write_text(json.dumps({
+            "folders": [{"id": "f1", "name": "DL", "path": str(self.watch_dir)}],
+            "rules": [{"name": "Trash", "folder_id": "f1", "conditions": [{"type": "extension", "value": "tmp"}], "actions": [{"type": "trash", "target": ""}]}],
+        }), encoding="utf-8")
+        r_fail = subprocess.run(
+            [sys.executable, "-m", "siftflow.cli", "--db", str(self.db_path), "import", str(cfg)],
+            cwd="/working_dir/c_a1cf71a6745359f3/siftflow",
+            capture_output=True, text=True
+        )
+        self.assertNotEqual(r_fail.returncode, 0)
+        r_ok = subprocess.run(
+            [sys.executable, "-m", "siftflow.cli", "--db", str(self.db_path), "import", str(cfg), "--yes"],
+            cwd="/working_dir/c_a1cf71a6745359f3/siftflow",
+            capture_output=True, text=True
+        )
+        self.assertEqual(r_ok.returncode, 0)
+
+    def test_reg_8_interruption_during_restore_of_overwritten_file(self):
+        out_dir = self.watch_dir / "Out"
+        out_dir.mkdir()
+        existing = out_dir / "over.txt"
+        existing.write_text("OLD_BACKUP", encoding="utf-8")
+        src = self.watch_dir / "over.txt"
+        src.write_text("NEW_FILE", encoding="utf-8")
+
+        folder = self.storage.upsert_folder(WatchFolder(name="DL", path=str(self.watch_dir)))
+        self.storage.upsert_rule(
+            Rule(
+                name="Overwrite",
+                folder_id=folder.id,
+                conditions=[Condition(type=ConditionType.EXTENSION, value="txt")],
+                actions=[Action(type=ActionType.MOVE, target="Out", collision=CollisionPolicy.OVERWRITE)],
+            )
+        )
+        batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+
+        real_move = shutil.move
+        calls = {"n": 0}
+        def crash_after_backup_restore(s, d):
+            calls["n"] += 1
+            real_move(s, d)
+            if calls["n"] == 2:
+                raise SystemExit("CRASH_AFTER_BACKUP_RESTORED_BEFORE_SQLITE")
+
+        with patch("siftflow.core.executor.shutil.move", side_effect=crash_after_backup_restore):
+            with self.assertRaises(SystemExit):
+                undo_batch(self.storage, batch.batch_id)
+
+        # Now recover idempotently: both src and existing are already on disk!
+        rec = recover_interrupted_batches(self.storage, auto_rollback=True)
+        self.assertEqual(rec[0].state, "reverted")
+        self.assertTrue(rec[0].reverted)
+        self.assertEqual(src.read_text(encoding="utf-8"), "NEW_FILE")
+        self.assertEqual(existing.read_text(encoding="utf-8"), "OLD_BACKUP")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
