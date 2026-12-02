@@ -27,14 +27,17 @@ jobs:
           pip install -r requirements-dev.txt coverage ruff bandit pip-audit
       - name: Run functional & adversarial tests with coverage
         run: |
-          coverage run -m unittest discover -s tests -v
+          coverage run --source=siftflow -m unittest discover -s tests -v
           coverage report -m
-      - name: Static analysis & dependency audit (Ubuntu 3.11)
+      - name: Ruff lint check (Ubuntu 3.11)
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
-        run: |
-          ruff check siftflow/
-          bandit -r siftflow/ -ll
-          pip-audit -r requirements.txt
+        run: ruff check siftflow/ tests/
+      - name: Bandit security scan (Ubuntu 3.11)
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        run: bandit -r siftflow/ -ll
+      - name: Dependency vulnerability audit with pip-audit (Ubuntu 3.11)
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        run: pip-audit -r requirements.txt
       - name: Verify CLI entrypoint
         run: |
           python -m siftflow.cli --version

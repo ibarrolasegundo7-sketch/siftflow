@@ -1,18 +1,11 @@
-# SiftFlow Performance Benchmarks (`v1.3.0-beta.1`)
+# SiftFlow Benchmarks (v1.3.0-beta.4)
 
-- **OS:** Linux 6.12.105+ (x86_64)
-- **Python:** 3.11.2
-- **CPU:** 2 vCPU cores
-- **Storage:** Container local tmpfs/overlay (`/tmp`)
+Measured on Linux `6.12.105+ (x86_64)`, Python `3.11.2`, using temporary directories (`tempfile.TemporaryDirectory`) with grouped batch snapshot stability enabled (`stability_seconds=0.05`).
 
-| Scenario | Dry-Run | Real Execution | Undo | Throughput (Real) | Peak RSS |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **100 files** (grouped stability `0.05s`) | `0.031s` | `0.169s` | `0.105s` | `591 ops/s` | `53.8 MB` |
-| **1,000 files** (grouped stability `0.05s`) | `0.290s` | `1.199s` | `1.052s` | `834 ops/s` | `59.2 MB` |
-| **2,000 files** (grouped stability `0.05s`) | `0.570s` | `2.407s` | `2.111s` | `831 ops/s` | `67.0 MB` |
-| **10,000 files** (grouped stability `0.05s`) | `2.969s` | `12.058s` | `10.827s` | `829 ops/s` | `112.3 MB` |
-| **50 MB file + Depth-12 dir** | — | `0.151s` | — | — | — |
+| File Count (`N`) | Dry-Run | Real Execution | Throughput | Full Undo |
+|---|---|---|---|---|
+| **100** | `0.053s` | `0.211s` | `474 ops/s` | `0.131s` |
+| **1,000** | `0.524s` | `1.650s` | `606 ops/s` | `1.240s` |
+| **2,000** | `1.025s` | `3.122s` | `641 ops/s` | `2.422s` |
 
-## Key Optimizations Applied
-1. **Grouped Batch Snapshot Stability:** Single `time.sleep(stability_seconds)` per folder instead of per-file sequential sleeps (eliminated >8 min overhead on 2,000 files).
-2. **O(1) WAL Persistence (`batch_operations`):** Single-row `INSERT ... ON CONFLICT DO UPDATE` per operation transition instead of `O(N^2)` full JSON array re-serialization.
+*Note: Windows CI performance and compiled `.exe` / `.AppImage` startup benchmarks are not measured in this offline Linux container.*

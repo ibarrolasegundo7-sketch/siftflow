@@ -178,7 +178,7 @@ class TestAuditV13B3(unittest.TestCase):
                 actions=[Action(type=ActionType.COPY, target="Copied")],
             )
         )
-        digest = compute_rules_digest([safe_rule])
+        digest = compute_rules_digest([safe_rule], folders=[folder])
 
         real_list_rules = self.storage.list_rules
         call_count = {"n": 0}

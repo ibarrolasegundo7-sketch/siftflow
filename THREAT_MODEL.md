@@ -1,4 +1,4 @@
-# SiftFlow Threat Model & Cross-Platform Guarantees (v1.3.0-beta.3)
+# SiftFlow Threat Model & Cross-Platform Guarantees (v1.3.0-beta.4)
 
 ## 1. Security & Integrity Controls
 - **Path Validation (`core/path_validator.py`):** Validates watch folders, destinations, and deletion targets against system directories, internal `.siftflow` directories, self-nesting, and unauthorized roots. Symlinks and Windows NTFS directory junctions (`FILE_ATTRIBUTE_REPARSE_POINT`) are checked across the full ancestor chain both before and after `Path.resolve()`.
@@ -17,3 +17,5 @@ SiftFlow does **not** guarantee absolute absence of data loss. Known platform li
 2. **Windows Specifics:** Cross-volume moves cannot use `os.link`; `os.replace()` can fail with `PermissionError` if another application holds an open handle without `FILE_SHARE_DELETE`; NTFS ACLs, EFS encryption, and Alternate Data Streams (ADS) are not preserved by `shutil.copystat()`.
 3. **Power Loss / Hardware Faults:** While SQLite `PRAGMA journal_mode=DELETE` + `BEGIN EXCLUSIVE` + online `sqlite3.Connection.backup()` protects database state, unbuffered OS disk caches or hardware failures can still corrupt uncommitted filesystem blocks.
 4. **Offline Sandbox Scope:** `ruff`, `bandit`, `pip-audit`, Windows CI, and `.exe`/`.AppImage` compilation are verified in GitHub Actions rather than inside this offline Linux container.
+
+5. **Directory Symlink Policy:** `atomic_copy_exclusive` explicitly scans directory trees (`os.walk(..., followlinks=False)`) and uses `shutil.copytree(..., symlinks=True)` to reject embedded symlinks/junctions rather than dereferencing external targets.

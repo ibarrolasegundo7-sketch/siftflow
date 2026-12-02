@@ -245,8 +245,8 @@ def undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> E
                             f"Aborted undo: original '{src}' missing; keeping copy '{dest}' as sole surviving data"
                         )
                     ok_s, msg_s = verify_path_identity(src, op.source_sha256, hash_version=hver)
-                    if not ok_s and not force:
-                        raise ValueError(f"Aborted undo: original '{src}' modified ({msg_s}); keeping copy '{dest}'")
+                    if not ok_s:
+                        raise ValueError(f"Aborted undo (even with force): original '{src}' modified ({msg_s}); keeping sole surviving copy '{dest}'")
                     if not force:
                         ok_d, msg_d = verify_path_identity(dest, op.source_sha256, hash_version=hver)
                         if not ok_d:
@@ -271,8 +271,8 @@ def undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> E
                             f"Aborted undo: original '{src}' missing; keeping archive '{dest}' as sole surviving data"
                         )
                     ok_s, msg_s = verify_path_identity(src, op.source_sha256, hash_version=hver)
-                    if not ok_s and not force:
-                        raise ValueError(f"Aborted undo: original '{src}' modified ({msg_s}); keeping archive '{dest}'")
+                    if not ok_s:
+                        raise ValueError(f"Aborted undo (even with force): original '{src}' modified ({msg_s}); keeping sole surviving archive '{dest}'")
                     if not force:
                         ok_z, msg_z = verify_path_identity(dest, op.dest_sha256, hash_version="v2:manifest")
                         if not ok_z:

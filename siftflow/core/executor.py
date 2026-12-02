@@ -7,7 +7,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .atomic_fs import atomic_copy_exclusive, atomic_move_no_clobber, atomic_replace_with_stage, read_fs_identity
+from .atomic_fs import _safe_cleanup_owned_path, atomic_copy_exclusive, atomic_move_no_clobber, atomic_replace_with_stage, read_fs_identity
 from .authorization import require_destructive_authorization
 from .backups import create_exclusive_backup, restore_backup_idempotent
 from .integrity import compute_path_digest, sha256_single_file
@@ -73,14 +73,7 @@ def migrate_legacy_batches(storage: Storage) -> int:
                             op.source_sha256 = new_digest
                             op.hash_version = "v2:manifest"
                             changed = True
-                        if op.action_type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH):
-                            if not op.dest_published or op.dest_dev is None or op.dest_ino is None:
-                                try:
-                                    op.dest_dev, op.dest_ino, op.dest_ctime_ns = read_fs_identity(target)
-                                    op.dest_published = True
-                                    changed = True
-                                except OSError:
-                                    pass
+
                 elif target.exists() and target.is_dir() and op.hash_version != "v1:legacy_dir":
                     if compute_path_digest(target) != op.source_sha256:
                         op.hash_version = "v1:legacy_dir"
@@ -158,6 +151,7 @@ def _run_rules_locked(
             active_rules,
             allow_destructive=allow_destructive,
             authorized_rules_digest=authorized_rules_digest,
+            folders=folders,
         )
 
     batch_id = f"bat_{uuid.uuid4().hex[:10]}"
@@ -422,8 +416,10 @@ def _run_rules_locked(
                             is_mv = action.type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH)
                             if action.type == ActionType.ARCHIVE_ZIP:
                                 tmp_zip = final_dest.with_name(f".siftflow_zip_{uuid.uuid4().hex}.tmp.zip")
+                                tmp_zip_dev_ino: tuple[int, int] | None = None
                                 try:
                                     with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                                        tmp_zip_dev_ino = read_fs_identity(tmp_zip)[:2]
                                         if current_src.is_dir():
                                             for sub in current_src.rglob("*"):
                                                 if sub.is_file() and not is_symlink_or_junction(sub):
@@ -438,8 +434,7 @@ def _run_rules_locked(
                                     op.dest_dev, op.dest_ino, op.dest_ctime_ns = read_fs_identity(final_dest)
                                     op.dest_published = True
                                 finally:
-                                    if tmp_zip.exists():
-                                        tmp_zip.unlink()
+                                    _safe_cleanup_owned_path(tmp_zip, tmp_zip_dev_ino)
                             else:
                                 def _record_stage(ident: tuple[int, int, int]) -> None:
                                     op.dest_dev, op.dest_ino, op.dest_ctime_ns = ident
@@ -480,9 +475,11 @@ def _run_rules_locked(
                                         op.destination_path = str(attempt_dest)
                                     elif action.type == ActionType.ARCHIVE_ZIP:
                                         tmp_zip = attempt_dest.with_name(f".siftflow_zip_{uuid.uuid4().hex}.tmp.zip")
+                                        tmp_zip_dev_ino2: tuple[int, int] | None = None
                                         try:
                                             attempt_dest.parent.mkdir(parents=True, exist_ok=True)
                                             with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                                                tmp_zip_dev_ino2 = read_fs_identity(tmp_zip)[:2]
                                                 if current_src.is_dir():
                                                     for sub in current_src.rglob("*"):
                                                         if sub.is_file() and not is_symlink_or_junction(sub):
@@ -497,8 +494,7 @@ def _run_rules_locked(
                                             op.dest_published = True
                                             op.destination_path = str(attempt_dest)
                                         finally:
-                                            if tmp_zip.exists():
-                                                tmp_zip.unlink()
+                                            _safe_cleanup_owned_path(tmp_zip, tmp_zip_dev_ino2)
                                     break
                                 except FileExistsError:
                                     if action.collision == CollisionPolicy.SKIP:

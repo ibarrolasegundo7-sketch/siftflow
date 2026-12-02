@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.0-beta.4] - 2026-12-02
+
+### Fixed
+- **CI Independence (`.github/workflows/ci.yml`):** Separated `ruff check`, `bandit -r siftflow/ -ll` (`if: always()`), and `pip-audit -r requirements.txt` (`if: always()`), and scoped `coverage run --source=siftflow`.
+- **Pre-Resolve Path Validation (`core/planner.py`):** Validated raw un-resolved paths and full ancestor chains via `assert_no_symlink_or_junction_in_chain()` before calling `Path.resolve()`.
+- **Directory Symlink Rejection (`core/atomic_fs.py`):** `atomic_copy_exclusive` now walks directories with `followlinks=False` to reject embedded symlinks/junctions and passes `symlinks=True` to `copytree`.
+- **Identity-Checked Error Cleanup (`core/atomic_fs.py`, `core/executor.py`):** Partial copies, staging dirs, and `tmp_zip` files are only removed after verifying non-symlink status and matching `(st_dev, st_ino)`.
+- **`Undo(force=True)` Sole-Data Protection (`core/recovery.py`):** Removed `not force` bypass on `COPY` and `ARCHIVE_ZIP` source integrity checks so the last surviving data version is never deleted.
+- **Full Plan Authorization Digest (`core/authorization.py`, `core/executor.py`):** Bound destructive authorization to folders, paths, `recursive`, `allowed_targets`, `priority`, `stop_on_match`, `conditions`, and `actions`.
+- **Legacy Migration Limits (`core/migrations.py`, `core/executor.py`):** Removed `dest_published=True` fabrication from legacy migrations and content-hash matches.
+
 ## [1.3.0-beta.3] - 2026-12-02
 
 ### Fixed (P0 & P1 Stabilization)

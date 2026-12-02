@@ -1086,8 +1086,9 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertEqual(upgraded.operations[0].source_sha256, _compute_path_digest(moved_file))
 
         res = undo_batch(self.storage, "bat_legacy_file_v11")
-        self.assertEqual(res.state, "reverted")
-        self.assertTrue(src_file.exists())
+        # Req 9: Legacy migration never fabricates dest_published=True from content match, so Undo preserves moved_file as conflict
+        self.assertEqual(res.state, "conflict")
+        self.assertTrue(moved_file.exists())
 
         exported = self.storage.export_config()
         self.assertEqual(exported["version"], __version__)

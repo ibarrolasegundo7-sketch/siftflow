@@ -160,7 +160,7 @@ class TestStabilizationV13B2(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Out")],
             )
         )
-        digest = compute_rules_digest([r])
+        digest = compute_rules_digest([r], folders=[folder])
         # Tamper rule in DB to TRASH after authorization
         r.actions = [Action(type=ActionType.TRASH)]
         self.storage.upsert_rule(r)

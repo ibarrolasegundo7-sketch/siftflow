@@ -164,16 +164,9 @@ def run_migrations(db_path: Path) -> None:
                         # Legacy raw file SHA-256 (never assume directory hash is safe)
                         raw_op["hash_version"] = "v1:raw_file"
 
-                # Conservative legacy ownership: only executed MOVE/RENAME/TRASH with raw hash
+                # Conservative legacy ownership: NEVER fabricate dest_published=True from legacy content/status
                 if "dest_published" not in raw_op:
-                    if (
-                        raw_op.get("status") == "executed"
-                        and raw_op.get("action_type") in ("move", "rename", "trash")
-                        and raw_op.get("hash_version") == "v1:raw_file"
-                    ):
-                        raw_op["dest_published"] = True
-                    else:
-                        raw_op["dest_published"] = False
+                    raw_op["dest_published"] = False
 
                 conn.execute(
                     "INSERT OR IGNORE INTO batch_operations (batch_id, op_index, op_json) VALUES (?, ?, ?)",

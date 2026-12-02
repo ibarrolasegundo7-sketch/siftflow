@@ -4,7 +4,11 @@ from datetime import datetime
 from pathlib import Path
 
 from .models import Action, ActionType, CollisionPolicy, Rule
-from .path_validator import is_symlink_or_junction, validate_destination_path
+from .path_validator import (
+    assert_no_symlink_or_junction_in_chain,
+    is_symlink_or_junction,
+    validate_destination_path,
+)
 
 
 def expand_template(template: str, src: Path, virtual_meta: tuple[int, float] | None = None) -> str:
@@ -78,6 +82,9 @@ def compute_validated_destination(
     allowed_targets: list[str] | None = None,
     virtual_meta: tuple[int, float] | None = None,
 ) -> Path:
+    # Validate raw source chain before any Path.resolve()
+    assert_no_symlink_or_junction_in_chain(src, label="Source")
+
     if action.type == ActionType.TRASH:
         candidate = trash_dir / src.name
         return validate_destination_path(src, candidate, base_resolved, trash_dir, data_dir, allowed_targets=None)
@@ -93,21 +100,25 @@ def compute_validated_destination(
         return validate_destination_path(src, candidate, base_resolved, trash_dir, data_dir, allowed_targets=allowed_targets)
 
     raw_target = Path(expanded).expanduser()
+    raw_candidate = raw_target if raw_target.is_absolute() else (base_resolved / raw_target)
+    # Validate all ancestors, symlinks, and NTFS junctions BEFORE resolving
+    resolved_target = assert_no_symlink_or_junction_in_chain(raw_candidate, label="Destination target")
+
     if not raw_target.is_absolute():
-        resolved_target = (base_resolved / raw_target).resolve()
         try:
             resolved_target.relative_to(base_resolved)
         except ValueError as exc:
             raise ValueError(f"Relative target '{action.target}' escapes watched folder") from exc
-        target_path = resolved_target
-    else:
-        target_path = raw_target.resolve()
 
     if action.type == ActionType.ARCHIVE_ZIP:
-        if target_path.suffix.lower() != ".zip":
-            target_path = target_path / f"{src.stem}.zip"
-    elif not (target_path.suffix and not target_path.is_dir()):
-        target_path = target_path / src.name
+        if resolved_target.suffix.lower() != ".zip":
+            target_path = raw_candidate / f"{src.stem}.zip"
+        else:
+            target_path = raw_candidate
+    elif not (resolved_target.suffix and not resolved_target.is_dir()):
+        target_path = raw_candidate / src.name
+    else:
+        target_path = raw_candidate
 
     return validate_destination_path(
         src,
@@ -125,12 +136,10 @@ def is_already_in_rule_target(item_resolved: Path, rule: Rule, base_resolved: Pa
             static_prefix = act.target.split("{", 1)[0].rstrip("/\\")
             if not static_prefix:
                 continue
-            prefix_path = Path(static_prefix).expanduser()
-            if not prefix_path.is_absolute():
-                prefix_path = (base_resolved / prefix_path).resolve()
-            else:
-                prefix_path = prefix_path.resolve()
+            raw_prefix = Path(static_prefix).expanduser()
+            candidate = raw_prefix if raw_prefix.is_absolute() else (base_resolved / raw_prefix)
             try:
+                prefix_path = assert_no_symlink_or_junction_in_chain(candidate, label="Rule target prefix")
                 item_resolved.relative_to(prefix_path)
                 return True
             except ValueError:
