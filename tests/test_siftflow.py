@@ -622,8 +622,10 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertNotEqual(h2, h3)
 
         # Symlink target difference inside directories
-        s1 = self.base / "sym1"; s1.mkdir()
-        s2 = self.base / "sym2"; s2.mkdir()
+        s1 = self.base / "sym1"
+        s1.mkdir()
+        s2 = self.base / "sym2"
+        s2.mkdir()
         (s1 / "lnk").symlink_to("/tmp/target_one")
         (s2 / "lnk").symlink_to("/tmp/target_two")
         self.assertNotEqual(_compute_path_digest(s1), _compute_path_digest(s2))

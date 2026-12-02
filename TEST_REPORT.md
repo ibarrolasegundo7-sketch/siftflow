@@ -3,7 +3,7 @@
 - **Version:** `1.3.0-beta.5` (`1.3.0b5`)
 - **Branch:** `phase1/close-beta`
 - **Test Runner:** `python3 -m unittest discover -s tests -v`
-- **Result:** **79 / 79 tests passed** (`0` failures, `0` errors)
+- **Result:** **82 / 82 tests passed** (`0` failures, `0` errors)
 
 ## Unified Coverage Methodology (`[tool.coverage]` in `pyproject.toml`)
 Previously, CI (`70%`) and `TEST_REPORT.md` (`59.1%`) differed because CI measured all statements including module imports and subprocesses, while offline `trace` counted only in-process executable body lines in `siftflow/`.

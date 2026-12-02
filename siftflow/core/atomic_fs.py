@@ -92,22 +92,37 @@ def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> tu
         if dest.exists() or is_symlink_or_junction(dest):
             raise FileExistsError(f"Destination '{dest}' already exists")
         dir_stage = dest.with_name(f".siftflow_dirstage_{uuid.uuid4().hex}_{dest.name}")
-        stage_dev_ino: tuple[int, int] | None = None
+        dir_stage.mkdir(mode=0o700, exist_ok=False)
+        st_ident = read_fs_identity(dir_stage)
+        stage_dev_ino: tuple[int, int] | None = (st_ident[0], st_ident[1])
+        claimed_dest_dev_ino: tuple[int, int] | None = None
         try:
             # symlinks=True guarantees copytree never follows symlinks even on race
-            shutil.copytree(str(src), str(dir_stage), symlinks=True, dirs_exist_ok=False)
-            st_ident = read_fs_identity(dir_stage)
-            stage_dev_ino = (st_ident[0], st_ident[1])
+            shutil.copytree(str(src), str(dir_stage), symlinks=True, dirs_exist_ok=True)
             _assert_dir_tree_has_no_symlinks(dir_stage)
             preserve_metadata(src, dir_stage)
             dest_digest = compute_path_digest(dir_stage)
             if dest_digest != expected_src_digest:
                 raise RuntimeError(f"Copied directory '{dest}' failed digest verification")
-            if dest.exists() or is_symlink_or_junction(dest):
+            if os.name != "nt":
+                # Kernel-atomic exclusive directory claim prevents os.rename from overwriting an existing empty dir
+                dest.mkdir(mode=0o700, exist_ok=False)
+                d_claim = read_fs_identity(dest)
+                claimed_dest_dev_ino = (d_claim[0], d_claim[1])
+            elif dest.exists() or is_symlink_or_junction(dest):
                 raise FileExistsError(f"Destination '{dest}' created concurrently")
             os.rename(str(dir_stage), str(dest))
             stage_dev_ino = None
+            claimed_dest_dev_ino = None
             return read_fs_identity(dest)
+        except Exception:
+            if claimed_dest_dev_ino is not None:
+                try:
+                    if dest.is_dir() and not any(dest.iterdir()) and read_fs_identity(dest)[:2] == claimed_dest_dev_ino:
+                        dest.rmdir()
+                except OSError:
+                    pass
+            raise
         finally:
             _safe_cleanup_owned_path(dir_stage, stage_dev_ino)
 
@@ -234,8 +249,12 @@ def atomic_replace_with_stage(
         ident = read_fs_identity(dest)
 
         if is_move:
-            if is_symlink_or_junction(src) or read_fs_identity(src)[:2] != src_ident_before[:2]:
-                raise RuntimeError("TOCTOU: source inode changed before unlink after replace")
+            if (
+                is_symlink_or_junction(src)
+                or read_fs_identity(src)[:2] != src_ident_before[:2]
+                or compute_path_digest(src) != expected_src_digest
+            ):
+                raise RuntimeError("TOCTOU: source inode or content changed before unlink after replace")
             validate_safe_deletion_target(src)
             if src.is_dir():
                 shutil.rmtree(str(src))

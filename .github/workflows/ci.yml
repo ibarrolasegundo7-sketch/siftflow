@@ -37,7 +37,10 @@ jobs:
         run: bandit -r siftflow/ -ll
       - name: Dependency vulnerability audit with pip-audit (Ubuntu 3.11)
         if: always() && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
-        run: pip-audit -r requirements.txt
+        run: |
+          pip install -r requirements.txt pystray pywebview
+          pip freeze > resolved-requirements.txt
+          pip-audit -r resolved-requirements.txt
       - name: Verify CLI entrypoint
         run: |
           python -m siftflow.cli --version

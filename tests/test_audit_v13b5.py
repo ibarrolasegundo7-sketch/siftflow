@@ -254,3 +254,72 @@ class TestAuditV13B5(unittest.TestCase):
         self.assertEqual(r_undo.status_code, 200)
         self.assertEqual(r_undo.json()["state"], "reverted")
         self.assertTrue(src.exists())
+
+    def test_atomic_replace_rechecks_src_hash_before_unlink(self) -> None:
+        """Item 4: atomic_replace_with_stage must re-verify src hash before unlinking src."""
+        from siftflow.core.atomic_fs import atomic_replace_with_stage
+
+        src = self.watch_dir / "in_place.txt"
+        src.write_text("OLD_SRC", encoding="utf-8")
+        dest = self.watch_dir / "Out" / "in_place.txt"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("OLD_DEST", encoding="utf-8")
+
+        sd = compute_path_digest(src)
+        dd = compute_path_digest(dest)
+        assert sd is not None and dd is not None
+
+        real_replace = os.replace
+
+        def replace_then_modify_same_inode(s, d):
+            real_replace(s, d)
+            # Modify src in-place WITHOUT changing its inode!
+            with open(src, "r+b") as fh:
+                fh.seek(0)
+                fh.write(b"NEW_DATA")
+                fh.truncate()
+
+        with patch("siftflow.core.atomic_fs.os.replace", side_effect=replace_then_modify_same_inode):
+            with self.assertRaises(RuntimeError) as ctx:
+                atomic_replace_with_stage(src, dest, sd, dd, is_move=True)
+        self.assertIn("content changed", str(ctx.exception).lower())
+        self.assertEqual(src.read_text(encoding="utf-8"), "NEW_DATA")
+
+    def test_dir_copy_records_stage_identity_before_copytree_failure(self) -> None:
+        """Item 5: dir_stage identity must be recorded at creation so copytree failure cleans it up."""
+        src_dir = self.watch_dir / "dir_fail"
+        src_dir.mkdir()
+        (src_dir / "a.txt").write_text("abc", encoding="utf-8")
+        dest_dir = self.watch_dir / "Out" / "dir_fail"
+        sd = compute_path_digest(src_dir)
+        assert sd is not None
+
+        with patch("siftflow.core.atomic_fs.shutil.copytree", side_effect=PermissionError("Mid-copy failure")):
+            with self.assertRaises(PermissionError):
+                atomic_copy_exclusive(src_dir, dest_dir, sd)
+
+        leftover_stages = list((self.watch_dir / "Out").glob(".siftflow_dirstage_*"))
+        self.assertEqual(leftover_stages, [], f"Leftover staging dir not cleaned up: {leftover_stages}")
+
+    def test_dir_copy_concurrent_empty_dest_never_overwritten(self) -> None:
+        """Item 6: Concurrent empty directory at dest must NOT be overwritten by os.rename."""
+        src_dir = self.watch_dir / "dir_race"
+        src_dir.mkdir()
+        (src_dir / "a.txt").write_text("abc", encoding="utf-8")
+        dest_dir = self.watch_dir / "Out" / "dir_race"
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        sd = compute_path_digest(src_dir)
+        assert sd is not None
+
+        real_digest = compute_path_digest
+
+        def create_dest_concurrently(p: Path):
+            if ".siftflow_dirstage_" in p.name:
+                dest_dir.mkdir(exist_ok=True)
+            return real_digest(p)
+
+        with patch("siftflow.core.atomic_fs.compute_path_digest", side_effect=create_dest_concurrently):
+            with self.assertRaises(FileExistsError):
+                atomic_copy_exclusive(src_dir, dest_dir, sd)
+        self.assertTrue(dest_dir.exists())
+        self.assertFalse((dest_dir / "a.txt").exists())
