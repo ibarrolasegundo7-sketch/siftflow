@@ -4,9 +4,10 @@ import shutil
 import uuid
 from pathlib import Path
 
-from .atomic_fs import atomic_move_no_clobber
+from .atomic_fs import atomic_copy_exclusive, atomic_move_no_clobber, preserve_metadata
 from .integrity import compute_path_digest, verify_path_identity
 from .models import PlannedOperation
+from .storage import Storage
 
 
 def create_exclusive_backup(
@@ -16,8 +17,8 @@ def create_exclusive_backup(
     op_index: int,
 ) -> tuple[str, str, str]:
     """
-    Create an exclusive uuid4-named backup of dest and verify its digest matches dest.
-    Returns (backup_path_str, backup_sha256, orig_dest_sha256).
+    Create an exclusive uuid4-named backup of dest using restrictive creation (0o600)
+    and full metadata preservation, verifying its digest matches dest.
     """
     orig_dest_sha = compute_path_digest(dest)
     if orig_dest_sha is None:
@@ -27,10 +28,8 @@ def create_exclusive_backup(
     b_dir.mkdir(parents=True, exist_ok=True)
     b_file = b_dir / f"{op_index}_{uuid.uuid4().hex[:8]}_{dest.name}"
 
-    if dest.is_dir():
-        shutil.copytree(str(dest), str(b_file), symlinks=False, dirs_exist_ok=False)
-    else:
-        shutil.copy2(str(dest), str(b_file))
+    atomic_copy_exclusive(dest, b_file, orig_dest_sha)
+    preserve_metadata(dest, b_file)
 
     b_sha = compute_path_digest(b_file)
     if b_sha is None or b_sha != orig_dest_sha:
@@ -39,12 +38,6 @@ def create_exclusive_backup(
 
 
 def restore_backup_idempotent(op: PlannedOperation, dest: Path, force: bool = False) -> None:
-    """
-    Idempotently restore an overwrite backup to dest:
-    1. Check dest first: if dest already exists and matches backup_sha256, it was already restored.
-    2. Verify backup exists and matches backup_sha256 before restoring.
-    3. Verify post-condition after moving backup to dest.
-    """
     if not (op.overwritten_existing and op.backup_path):
         return
 
@@ -76,3 +69,19 @@ def restore_backup_idempotent(op: PlannedOperation, dest: Path, force: bool = Fa
     atomic_move_no_clobber(b_path, dest, b_digest)
     if not dest.exists():
         raise RuntimeError(f"Post-condition failed: restored backup missing at '{dest}'")
+
+
+def find_orphaned_backups(storage: Storage, backups_dir: Path) -> list[str]:
+    """Identify orphaned backup files without deleting them automatically."""
+    if not backups_dir.exists() or not backups_dir.is_dir():
+        return []
+    referenced: set[Path] = set()
+    for b in storage.list_batches(limit=10000):
+        for op in b.operations:
+            if op.backup_path:
+                referenced.add(Path(op.backup_path).resolve())
+    orphans: list[str] = []
+    for item in backups_dir.rglob("*"):
+        if item.is_file() and item.resolve() not in referenced:
+            orphans.append(str(item))
+    return orphans

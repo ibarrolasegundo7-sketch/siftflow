@@ -258,7 +258,7 @@ run_rules(st, folder_id={folder.id!r}, dry_run=False, stability_seconds=0.0, tra
         unrelated.write_bytes(b"UNRELATED_DATA")
 
         for i in range(25):
-            name = f"file {i} a:b.txt" if i % 2 == 0 else f"doc_{i}.txt"
+            name = f"file {i} ñá.txt" if i % 2 == 0 else f"doc_{i}.txt"
             data = os.urandom(rng.randint(10, 512))
             (self.watch_dir / name).write_bytes(data)
             expected_contents[name] = data

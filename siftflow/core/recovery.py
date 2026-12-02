@@ -3,11 +3,28 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from .atomic_fs import atomic_move_no_clobber
+from .atomic_fs import atomic_move_no_clobber, read_fs_identity
 from .backups import restore_backup_idempotent
 from .integrity import compute_path_digest, verify_path_identity
 from .locking import execution_lock
-from .models import ActionType, ExecutionBatch
+from .models import ActionType, ExecutionBatch, PlannedOperation
+
+def _verify_dest_ownership(op: PlannedOperation, dest: Path, pre_status: str) -> None:
+    """
+    Ensure dest was actually published by this operation and matches its recorded (st_dev, st_ino).
+    Prevents deleting an external file that happens to have the same SHA-256!
+    """
+    if pre_status == "error" and not op.dest_published:
+        raise ValueError(
+            f"Refused undo for '{dest}': operation failed before publishing destination (external file preserved)"
+        )
+    if op.dest_dev is not None and op.dest_ino is not None and dest.exists():
+        cur_dev, cur_ino, _ = read_fs_identity(dest)
+        if (cur_dev, cur_ino) != (op.dest_dev, op.dest_ino):
+            raise ValueError(
+                f"External file identity mismatch on '{dest}' (expected inode {op.dest_ino}, found {cur_ino}); preserving file"
+            )
+
 from .path_validator import validate_safe_deletion_target
 from .storage import Storage
 
@@ -141,6 +158,7 @@ def undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> E
                         raise ValueError(f"Conflict: source '{src}' failed verification: {msg_s}")
                     raise FileNotFoundError(f"Conflict: neither source '{src}' nor destination '{dest}' exists")
 
+                _verify_dest_ownership(op, dest, pre_status)
                 if not force:
                     ok_d, msg_d = verify_path_identity(dest, op.source_sha256, hash_version=hver)
                     if not ok_d:
@@ -166,6 +184,7 @@ def undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> E
 
             elif op.action_type == ActionType.COPY:
                 if dest.exists():
+                    _verify_dest_ownership(op, dest, pre_status)
                     validate_safe_deletion_target(dest)
                     # Bounded force: NEVER delete COPY if original src is missing or modified without explicit verification
                     if not src.exists():
@@ -189,6 +208,7 @@ def undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> E
 
             elif op.action_type == ActionType.ARCHIVE_ZIP:
                 if dest.exists():
+                    _verify_dest_ownership(op, dest, pre_status)
                     validate_safe_deletion_target(dest)
                     # Bounded force: NEVER delete an unknown ZIP lacking dest_sha256!
                     if not op.dest_sha256:

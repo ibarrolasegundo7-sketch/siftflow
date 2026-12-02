@@ -1,9 +1,10 @@
-name: Build & Release Executables
+name: Build & Draft Beta Release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -19,14 +20,20 @@ jobs:
       - name: Install dependencies & PyInstaller
         run: |
           pip install -r requirements.txt pystray pywebview pyinstaller
-      - name: Build Windows EXE (no console)
+      - name: Build SiftFlow-Windows-x64.exe
         run: |
           pyinstaller packaging/siftflow.spec --noconfirm
-          Rename-Item dist\siftflow-gui.exe siftflow-windows-x64.exe
+          Move-Item dist\siftflow-gui.exe dist\SiftFlow-Windows-x64.exe
+      - name: Smoke test Windows EXE
+        run: |
+          $p = Start-Process -FilePath "dist\SiftFlow-Windows-x64.exe" -PassThru
+          Start-Sleep -Seconds 3
+          if ($p.HasExited) { throw "EXE exited prematurely with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: siftflow-windows-x64
-          path: dist/siftflow-windows-x64.exe
+          name: SiftFlow-Windows-x64
+          path: dist/SiftFlow-Windows-x64.exe
 
   build-linux-appimage:
     runs-on: ubuntu-latest
@@ -37,19 +44,23 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies & PyInstaller
         run: |
-          sudo apt-get update && sudo apt-get install -y libfuse2 file
+          sudo apt-get update && sudo apt-get install -y libfuse2 file xvfb
           pip install -r requirements.txt pystray pyinstaller
-      - name: Build Linux binary & AppImage
+      - name: Build SiftFlow-x86_64.AppImage
         run: |
           pyinstaller packaging/siftflow.spec --noconfirm
           chmod +x packaging/build_appimage.sh
           ./packaging/build_appimage.sh
+      - name: Smoke test Linux AppImage (headless Xvfb)
+        run: |
+          chmod +x dist/SiftFlow-x86_64.AppImage
+          timeout 4 xvfb-run -a dist/SiftFlow-x86_64.AppImage || test $? -eq 124
       - uses: actions/upload-artifact@v4
         with:
-          name: siftflow-linux-appimage
+          name: SiftFlow-x86_64-AppImage
           path: dist/SiftFlow-x86_64.AppImage
 
-  publish-release:
+  publish-draft-beta:
     needs: [build-windows, build-linux-appimage]
     runs-on: ubuntu-latest
     steps:
@@ -59,14 +70,16 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd release-assets
-          sha256sum siftflow-windows-x64/siftflow-windows-x64.exe siftflow-linux-appimage/SiftFlow-x86_64.AppImage > SHA256SUMS.txt
-      - name: Create GitHub Release
+          sha256sum SiftFlow-Windows-x64/SiftFlow-Windows-x64.exe SiftFlow-x86_64-AppImage/SiftFlow-x86_64.AppImage > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create Draft Beta Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           draft: true
           prerelease: true
           generate_release_notes: true
           files: |
-            release-assets/siftflow-windows-x64/siftflow-windows-x64.exe
-            release-assets/siftflow-linux-appimage/SiftFlow-x86_64.AppImage
+            release-assets/SiftFlow-Windows-x64/SiftFlow-Windows-x64.exe
+            release-assets/SiftFlow-x86_64-AppImage/SiftFlow-x86_64.AppImage
             release-assets/SHA256SUMS.txt

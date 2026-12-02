@@ -2,12 +2,12 @@
 
 All notable changes to SiftFlow will be documented in this file.
 
-## [1.3.0-beta.1] - 2026-12-02 (Beta)
-### Architecture & Integrity
-- **Modular Core Split:** Separated `integrity.py`, `path_validator.py`, `authorization.py`, `backups.py`, `atomic_fs.py`, `migrations.py`, `planner.py`, and `recovery.py`.
-- **P0-01 Versioned Hashes:** Added explicit `hash_version` (`v2:manifest`, `v1:raw_file`, `v1:legacy_dir`, `none`). Never upgrades or authorizes destructive Undo using ambiguous `v1:legacy_dir`.
-- **P0-02 Conservative Missing-Hash & Bounded `force`:** Blocks destructive Undo on unverifiable records; `force` never bypasses empty paths, symlinks, system dirs, or unknown ZIPs.
-- **P0-03 & P0-04 Atomic Filesystem Ops & Staged Overwrite:** Implemented `os.link` / `O_CREAT|O_EXCL` / `copytree(dirs_exist_ok=False)` no-clobber, verified cross-device moves, and random `uuid4` staging + `os.replace` on `OVERWRITE`.
-- **P0-05 Destination Security:** Validated absolute and relative destinations against system paths, internal dirs, symlinks/junctions, self-containment, and `allowed_targets`.
-- **P0-07 Transactional SQLite Migrations:** Added `schema_migrations`, verified pre-migration DB backups, row-count assertions, and `ON CONFLICT DO UPDATE`.
-- **Phase 5, 8, 9:** Added Watchdog `recent_errors` isolation, `Origin`/`Referer` CSRF guard, explicit in-app destructive confirmation modal, and `AUDIT.md` / `THREAT_MODEL.md` / `RECOVERY_DESIGN.md` / `BENCHMARKS.md` / `TEST_REPORT.md` / `RELEASE_CHECKLIST.md`.
+## [1.3.0-beta.2] - 2026-12-02 (Stabilization Beta)
+### Critical Integrity, Ownership & Security Fixes
+- **Windows CI Fix (`test_phase7_adversarial_randomized_invariants`):** Replaced `:` in cross-platform test filenames with Unicode/space names (`file i ñá.txt`) and added dedicated Unicode/long-path tests.
+- **Restrictive File Creation & Metadata Preservation (`atomic_fs.py`, `backups.py`):** New files and backups are created with `0o600` (never `0o644`) before applying `shutil.copystat(follow_symlinks=False)` and best-effort POSIX `xattr` preservation.
+- **Filesystem Object Identity & Ownership (`models.py`, `executor.py`, `recovery.py`):** Records `src_dev`, `src_ino`, `dest_dev`, `dest_ino`, `dest_ctime_ns`, and `dest_published`. Undo refuses to delete/move external files even if they share an identical SHA-256 hash.
+- **Hardlink Inode Replacement TOCTOU Guard (`atomic_move_no_clobber`):** Verifies `(st_dev, st_ino)` match between `src` and `dest` before `src.unlink()`.
+- **Authorization Snapshot Binding (`authorization.py`):** `compute_rules_digest()` binds authorized rules to execution so mid-flight rule tampering aborts with `PermissionError`.
+- **Orphaned Backup Detection (`find_orphaned_backups`):** Lists orphaned backups without automatic deletion.
+- **CI & Draft Release Workflows:** Added `ruff`, `bandit`, `pip-audit`, `coverage`, and smoke-tested `SiftFlow-Windows-x64.exe` / `SiftFlow-x86_64.AppImage` draft beta release workflow.

@@ -1003,13 +1003,13 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             )
         )
         # Simulate external modification of 'src' during backup creation (right before TOCTOU check)
-        real_copy2 = shutil.copy2
-        def tamper_src(s, d):
-            res = real_copy2(s, d)
+        from siftflow.core.atomic_fs import atomic_copy_exclusive as real_ace
+        def tamper_src(s, d, exp):
+            res = real_ace(s, d, exp)
             src.write_text("TAMPERED_MID_FLIGHT", encoding="utf-8")
             return res
 
-        with patch("siftflow.core.backups.shutil.copy2", side_effect=tamper_src):
+        with patch("siftflow.core.backups.atomic_copy_exclusive", side_effect=tamper_src):
             batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, allow_destructive=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
 
         # Destination was NOT overwritten with tampered file; original dest remains!

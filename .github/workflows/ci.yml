@@ -2,7 +2,7 @@ name: SiftFlow CI
 
 on:
   push:
-    branches: [ main, "feat/**" ]
+    branches: [ main, "engineering/**", "stabilization/**", "feat/**", "fix/**" ]
   pull_request:
     branches: [ main ]
 
@@ -24,10 +24,17 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt httpx pytest
-      - name: Run automated test suite
+          pip install -r requirements-dev.txt coverage ruff bandit pip-audit
+      - name: Run functional & adversarial tests with coverage
         run: |
-          python -m unittest discover -s tests -v
+          coverage run -m unittest discover -s tests -v
+          coverage report -m
+      - name: Static analysis & dependency audit (Ubuntu 3.11)
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        run: |
+          ruff check siftflow/
+          bandit -r siftflow/ -ll
+          pip-audit -r requirements.txt
       - name: Verify CLI entrypoint
         run: |
           python -m siftflow.cli --version

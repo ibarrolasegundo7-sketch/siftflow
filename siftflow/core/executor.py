@@ -7,8 +7,8 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .atomic_fs import atomic_copy_exclusive, atomic_move_no_clobber, atomic_replace_with_stage
-from .authorization import require_destructive_authorization
+from .atomic_fs import atomic_copy_exclusive, atomic_move_no_clobber, atomic_replace_with_stage, read_fs_identity
+from .authorization import compute_rules_digest, require_destructive_authorization
 from .backups import create_exclusive_backup, restore_backup_idempotent
 from .integrity import compute_path_digest, sha256_single_file
 from .locking import execution_lock
@@ -84,6 +84,7 @@ def run_rules(
     backups_dir: Path | None = None,
     stability_seconds: float = DEFAULT_STABILITY_SECONDS,
     allow_destructive: bool = False,
+    authorized_rules_digest: str | None = None,
 ) -> ExecutionBatch:
     with execution_lock(_lock_path_for(storage)):
         return _run_rules_locked(
@@ -94,6 +95,7 @@ def run_rules(
             backups_dir=backups_dir,
             stability_seconds=stability_seconds,
             allow_destructive=allow_destructive,
+            authorized_rules_digest=authorized_rules_digest,
         )
 
 
@@ -105,6 +107,7 @@ def _run_rules_locked(
     backups_dir: Path | None = None,
     stability_seconds: float = DEFAULT_STABILITY_SECONDS,
     allow_destructive: bool = False,
+    authorized_rules_digest: str | None = None,
 ) -> ExecutionBatch:
     data_dir_resolved = get_default_data_dir().resolve()
     if trash_dir is None:
@@ -123,7 +126,7 @@ def _run_rules_locked(
         for fld in folders:
             if fld.enabled:
                 active_rules.extend(r for r in storage.list_rules(fld.id) if r.enabled)
-        require_destructive_authorization(active_rules, allow_destructive=allow_destructive)
+        require_destructive_authorization(active_rules, allow_destructive=allow_destructive, authorized_rules_digest=authorized_rules_digest)
 
     batch_id = f"bat_{uuid.uuid4().hex[:10]}"
     timestamp = datetime.now(timezone.utc).isoformat()
@@ -333,6 +336,11 @@ def _run_rules_locked(
                         storage.save_operation(batch, op)
                         continue
 
+                    try:
+                        s_dev, s_ino, _ = read_fs_identity(current_src)
+                    except OSError:
+                        s_dev, s_ino = None, None
+
                     op = PlannedOperation(
                         op_index=op_index,
                         rule_id=rule.id,
@@ -344,6 +352,9 @@ def _run_rules_locked(
                         status="pending",
                         hash_version="v2:manifest",
                         source_sha256=src_sha,
+                        src_dev=s_dev,
+                        src_ino=s_ino,
+                        dest_published=False,
                     )
                     op_index += 1
                     batch.operations.append(op)
@@ -392,13 +403,16 @@ def _run_rules_locked(
                                     if final_dest.exists() and compute_path_digest(final_dest) != orig_dest_sha:
                                         raise RuntimeError("TOCTOU: destination modified before ZIP replace")
                                     os.replace(str(tmp_zip), str(final_dest))
+                                    op.dest_dev, op.dest_ino, op.dest_ctime_ns = read_fs_identity(final_dest)
+                                    op.dest_published = True
                                 finally:
                                     if tmp_zip.exists():
                                         tmp_zip.unlink()
                             else:
-                                atomic_replace_with_stage(
+                                op.dest_dev, op.dest_ino, op.dest_ctime_ns = atomic_replace_with_stage(
                                     current_src, final_dest, src_sha, orig_dest_sha, is_move=is_mv
                                 )
+                                op.dest_published = True
                                 if is_mv:
                                     current_src = final_dest
                                     current_src_resolved = final_dest
@@ -408,12 +422,14 @@ def _run_rules_locked(
                             for _retry in range(16):
                                 try:
                                     if action.type in (ActionType.MOVE, ActionType.RENAME, ActionType.TRASH):
-                                        atomic_move_no_clobber(current_src, attempt_dest, src_sha)
+                                        op.dest_dev, op.dest_ino, op.dest_ctime_ns = atomic_move_no_clobber(current_src, attempt_dest, src_sha)
+                                        op.dest_published = True
                                         op.destination_path = str(attempt_dest)
                                         current_src = attempt_dest
                                         current_src_resolved = attempt_dest
                                     elif action.type == ActionType.COPY:
-                                        atomic_copy_exclusive(current_src, attempt_dest, src_sha)
+                                        op.dest_dev, op.dest_ino, op.dest_ctime_ns = atomic_copy_exclusive(current_src, attempt_dest, src_sha)
+                                        op.dest_published = True
                                         op.destination_path = str(attempt_dest)
                                     elif action.type == ActionType.ARCHIVE_ZIP:
                                         tmp_zip = attempt_dest.with_name(f".siftflow_zip_{uuid.uuid4().hex}.tmp.zip")
@@ -430,6 +446,8 @@ def _run_rules_locked(
                                             storage.save_operation(batch, op)
                                             # Atomic link/no-clobber publish for ZIP
                                             os.link(str(tmp_zip), str(attempt_dest))
+                                            op.dest_dev, op.dest_ino, op.dest_ctime_ns = read_fs_identity(attempt_dest)
+                                            op.dest_published = True
                                             op.destination_path = str(attempt_dest)
                                         finally:
                                             if tmp_zip.exists():

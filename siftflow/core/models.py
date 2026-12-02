@@ -80,13 +80,19 @@ OperationStatus = Literal[
     "rejected",
     "backup_started",
     "backup_verified",
+    "staging_started",
+    "staging_verified",
     "exec_prepared",
     "pending",
+    "dest_created",
+    "dest_verified",
+    "source_pending_delete",
     "exec_applied",
     "executed",
     "skipped",
     "restore_started",
     "restore_applied",
+    "restore_verified",
     "reverted",
     "conflict",
     "error",
@@ -120,6 +126,13 @@ class PlannedOperation(BaseModel):
     overwritten_existing: bool = False
     source_sha256: str | None = None
     dest_sha256: str | None = None
+    # Filesystem object identity & ownership tracking
+    src_dev: int | None = None
+    src_ino: int | None = None
+    dest_dev: int | None = None
+    dest_ino: int | None = None
+    dest_ctime_ns: int | None = None
+    dest_published: bool = False
 
 
 class ExecutionBatch(BaseModel):
@@ -137,7 +150,7 @@ class ExecutionBatch(BaseModel):
 
 
 class ImportConfigPayload(BaseModel):
-    version: str = "1.3.0-beta.1"
+    version: str = "1.3.0-beta.2"
     confirm_destructive: bool = False
     folders: list[WatchFolder] = Field(default_factory=list)
     rules: list[Rule] = Field(default_factory=list)

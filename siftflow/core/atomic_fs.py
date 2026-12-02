@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import stat
 import uuid
 from pathlib import Path
 
@@ -10,20 +11,55 @@ from .integrity import compute_path_digest
 from .path_validator import is_symlink_or_junction, validate_safe_deletion_target
 
 
-def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> None:
+def preserve_metadata(src: Path, dest: Path) -> None:
+    """
+    Preserve POSIX permissions, timestamps (atime_ns/mtime_ns), Windows attributes,
+    and POSIX extended attributes (when supported), without ever widening permissions.
+    """
+    try:
+        shutil.copystat(str(src), str(dest), follow_symlinks=False)
+    except OSError:
+        # Fallback: at minimum copy mode & mtime
+        try:
+            st = src.lstat()
+            os.chmod(str(dest), stat.S_IMODE(st.st_mode))
+            os.utime(str(dest), ns=(st.st_atime_ns, st.st_mtime_ns))
+        except OSError:
+            pass
+
+    # Best-effort POSIX xattrs
+    if hasattr(os, "listxattr") and hasattr(os, "getxattr") and hasattr(os, "setxattr"):
+        try:
+            for attr in os.listxattr(str(src), follow_symlinks=False):
+                val = os.getxattr(str(src), attr, follow_symlinks=False)
+                os.setxattr(str(dest), attr, val, follow_symlinks=False)
+        except OSError:
+            pass
+
+
+def read_fs_identity(path: Path) -> tuple[int, int, int]:
+    st = path.lstat()
+    return (int(st.st_dev), int(st.st_ino), int(getattr(st, "st_ctime_ns", 0)))
+
+
+def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> tuple[int, int, int]:
     """
     Copy src to dest failing with FileExistsError if dest already exists (kernel-atomic no-clobber),
-    and verify destination digest matches expected_src_digest.
+    creating new files restrictively (0o600) first before preserving exact metadata,
+    and verifying destination digest matches expected_src_digest.
+    Returns (st_dev, st_ino, st_ctime_ns) of the newly created destination.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     if src.is_dir():
         shutil.copytree(str(src), str(dest), symlinks=False, dirs_exist_ok=False)
+        preserve_metadata(src, dest)
         dest_digest = compute_path_digest(dest)
         if dest_digest != expected_src_digest:
             raise RuntimeError(f"Copied directory '{dest}' failed digest verification")
-        return
+        return read_fs_identity(dest)
 
-    fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    # Create restrictively with 0o600 so private files are NEVER world-readable even mid-copy
+    fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as out_f, src.open("rb") as in_f:
             shutil.copyfileobj(in_f, out_f, length=1024 * 1024)
@@ -37,6 +73,7 @@ def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> No
             pass
         raise
 
+    preserve_metadata(src, dest)
     dest_digest = compute_path_digest(dest)
     if dest_digest != expected_src_digest:
         try:
@@ -44,36 +81,42 @@ def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> No
         except OSError:
             pass
         raise RuntimeError(f"Copied file '{dest}' failed digest verification")
+    return read_fs_identity(dest)
 
 
-def atomic_move_no_clobber(src: Path, dest: Path, expected_src_digest: str) -> None:
+def atomic_move_no_clobber(src: Path, dest: Path, expected_src_digest: str) -> tuple[int, int, int]:
     """
     Move src to dest without ever overwriting an existing destination:
-    - Same-FS regular file: os.link(src, dest) [atomic EEXIST] + re-verify src + unlink(src).
+    - Same-FS regular file: os.link(src, dest) [atomic EEXIST] -> verify src & dest share exact
+      same (st_dev, st_ino) AND digest -> unlink(src). Prevents hardlink replacement TOCTOU.
     - Directory or Cross-device (EXDEV): atomic_copy_exclusive + re-verify src + remove src.
+    Returns (st_dev, st_ino, st_ctime_ns) of dest.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     if src.is_file() and not is_symlink_or_junction(src):
         try:
             os.link(str(src), str(dest))
-            # Re-verify source/dest wasn't tampered during link
+            st_src = src.lstat()
+            st_dest = dest.lstat()
+            # Inode identity guard: if another process replaced src with a new file, inodes differ!
+            if (st_src.st_dev, st_src.st_ino) != (st_dest.st_dev, st_dest.st_ino):
+                dest.unlink()
+                raise RuntimeError("TOCTOU: source inode replaced externally during hardlink move")
             if compute_path_digest(dest) != expected_src_digest:
                 dest.unlink()
                 raise RuntimeError("TOCTOU: source modified during hardlink move")
             validate_safe_deletion_target(src)
             src.unlink()
-            return
+            return (int(st_dest.st_dev), int(st_dest.st_ino), int(getattr(st_dest, "st_ctime_ns", 0)))
         except OSError as exc:
             if exc.errno == errno.EEXIST:
                 raise FileExistsError(f"Destination '{dest}' already exists (concurrent creation)") from exc
             if exc.errno not in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.EXDEV)):
                 raise
 
-    # Directory move or cross-device file move: copy exclusively, verify BOTH, then remove src
-    atomic_copy_exclusive(src, dest, expected_src_digest)
+    ident = atomic_copy_exclusive(src, dest, expected_src_digest)
     if compute_path_digest(src) != expected_src_digest:
-        # Source changed during cross-device copy: remove new dest and abort without touching src
         validate_safe_deletion_target(dest)
         if dest.is_dir():
             shutil.rmtree(str(dest))
@@ -86,6 +129,7 @@ def atomic_move_no_clobber(src: Path, dest: Path, expected_src_digest: str) -> N
         shutil.rmtree(str(src))
     else:
         src.unlink()
+    return ident
 
 
 def atomic_replace_with_stage(
@@ -94,16 +138,15 @@ def atomic_replace_with_stage(
     expected_src_digest: str,
     expected_dest_digest: str,
     is_move: bool,
-) -> None:
+) -> tuple[int, int, int]:
     """
     Replace an already-backed-up destination safely using a random uuid4 staging file/dir
-    so dest is never deleted before the new content is completely written and verified.
+    with restrictive 0o600 creation and full metadata preservation.
     """
     stage = dest.with_name(f".siftflow_stage_{uuid.uuid4().hex}_{dest.name}")
     try:
         atomic_copy_exclusive(src, stage, expected_src_digest)
 
-        # Re-verify dest & src immediately before replacement
         if dest.exists() and compute_path_digest(dest) != expected_dest_digest:
             raise RuntimeError("TOCTOU: destination modified externally before atomic replace")
         if compute_path_digest(src) != expected_src_digest:
@@ -112,7 +155,6 @@ def atomic_replace_with_stage(
         if src.is_file() and (not dest.exists() or dest.is_file()):
             os.replace(str(stage), str(dest))
         else:
-            # Directory replacement: remove verified dest only after stage is verified ready
             if dest.exists():
                 validate_safe_deletion_target(dest)
                 if dest.is_dir():
@@ -121,12 +163,16 @@ def atomic_replace_with_stage(
                     dest.unlink()
             os.replace(str(stage), str(dest))
 
+        preserve_metadata(src, dest)
+        ident = read_fs_identity(dest)
+
         if is_move:
             validate_safe_deletion_target(src)
             if src.is_dir():
                 shutil.rmtree(str(src))
             else:
                 src.unlink()
+        return ident
     finally:
         if stage.exists() and not is_symlink_or_junction(stage):
             try:
