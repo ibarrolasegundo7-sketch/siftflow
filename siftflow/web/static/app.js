@@ -46,6 +46,29 @@ function el(tag, className, text) {
   return node;
 }
 
+
+function askDestructiveModal(summaryText, detailsLines) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("modal-confirm-destructive");
+    document.getElementById("confirm-summary").textContent = summaryText;
+    const box = document.getElementById("confirm-details");
+    clearNode(box);
+    detailsLines.forEach((line) => box.appendChild(el("div", "", line)));
+    modal.classList.remove("hidden");
+
+    const cleanup = (ans) => {
+      modal.classList.add("hidden");
+      document.getElementById("btn-confirm-proceed").removeEventListener("click", onOk);
+      document.getElementById("btn-confirm-cancel").removeEventListener("click", onCancel);
+      resolve(ans);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    document.getElementById("btn-confirm-proceed").addEventListener("click", onOk);
+    document.getElementById("btn-confirm-cancel").addEventListener("click", onCancel);
+  });
+}
+
 function clearNode(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
@@ -234,7 +257,11 @@ function renderHistory() {
     const badgeClass = b.dry_run ? "badge" : b.reverted ? "badge badge-amber" : "badge badge-green";
     title.appendChild(el("span", badgeClass, b.state.toUpperCase()));
     left.appendChild(title);
-    left.appendChild(el("div", "item-meta", `${new Date(b.timestamp).toLocaleString()} · Scanned: ${b.total_scanned} · Matched: ${b.total_matched} · Executed: ${b.total_executed}`));
+    left.appendChild(el("div", "item-meta", `${new Date(b.timestamp).toLocaleString()} · Scanned: ${b.total_scanned} · Matched: ${b.total_matched} · Executed: ${b.total_executed} · Errors: ${b.total_errors}`));
+    (b.operations || []).filter((op) => op.status === "conflict" || op.status === "error" || op.status === "rejected" || op.backup_path).slice(0, 5).forEach((op) => {
+      const info = op.backup_path ? `[${op.status}] ${op.source_path} (Backup OK)` : `[${op.status}] ${op.source_path}: ${op.message}`;
+      left.appendChild(el("div", "item-meta mono", info));
+    });
 
     const actions = el("div", "item-actions");
     const canUndo = !b.dry_run && !b.reverted && b.state !== "reverted" && b.operations.length > 0;
@@ -252,8 +279,17 @@ function renderHistory() {
 async function runEngine(dryRun) {
   if (!dryRun) {
     const hasDestructive = state.rules.some((r) => r.enabled && r.actions.some((a) => a.type === "trash" || a.collision === "overwrite"));
-    if (hasDestructive && !window.confirm(state.lang === "en" ? "Active rules include trash/overwrite actions. Execute now?" : "Hay reglas con papelera o sobrescritura. ¿Ejecutar ahora?")) {
-      return;
+    if (hasDestructive) {
+      const affected = state.rules
+        .filter((r) => r.enabled && r.actions.some((a) => a.type === "trash" || a.collision === "overwrite"))
+        .map((r) => `${r.name}: ${r.actions.map((a) => `${a.type} (${a.collision}) -> ${a.target || "trash"}`).join(", ")}`);
+      const ok = await askDestructiveModal(
+        state.lang === "en"
+          ? "These active rules perform trash or overwrite actions (backups will be created before overwrite):"
+          : "Estas reglas activas realizan acciones de papelera o sobrescritura (se creará backup previo antes de sobrescribir):",
+        affected
+      );
+      if (!ok) return;
     }
   }
   try {

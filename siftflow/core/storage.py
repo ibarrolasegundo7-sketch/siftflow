@@ -8,11 +8,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .. import __version__
+from .migrations import run_migrations
 from .models import ExecutionBatch, PlannedOperation, Rule, WatchFolder
-
-
-def get_default_data_dir() -> Path:
-    return Path.home() / ".siftflow"
+from .path_validator import get_default_data_dir
 
 
 def _to_dict(model: Any) -> dict[str, Any]:
@@ -28,7 +26,7 @@ class Storage:
         else:
             self.db_path = Path(db_path)
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_db()
+        run_migrations(self.db_path)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -44,58 +42,6 @@ class Storage:
         finally:
             conn.close()
 
-    def _init_db(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(
-                """
-                PRAGMA journal_mode=DELETE;
-                CREATE TABLE IF NOT EXISTS folders (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    path TEXT NOT NULL,
-                    recursive INTEGER NOT NULL DEFAULT 0,
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS rules (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    description TEXT NOT NULL DEFAULT '',
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    folder_id TEXT NOT NULL,
-                    match_mode TEXT NOT NULL,
-                    conditions_json TEXT NOT NULL,
-                    actions_json TEXT NOT NULL,
-                    priority INTEGER NOT NULL DEFAULT 100,
-                    stop_on_match INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS batch_operations (
-                    batch_id TEXT NOT NULL,
-                    op_index INTEGER NOT NULL,
-                    op_json TEXT NOT NULL,
-                    PRIMARY KEY (batch_id, op_index)
-                );
-                CREATE TABLE IF NOT EXISTS batches (
-                    batch_id TEXT PRIMARY KEY,
-                    timestamp TEXT NOT NULL,
-                    dry_run INTEGER NOT NULL,
-                    folder_id TEXT,
-                    state TEXT NOT NULL DEFAULT 'completed',
-                    total_scanned INTEGER NOT NULL,
-                    total_matched INTEGER NOT NULL,
-                    total_executed INTEGER NOT NULL,
-                    total_errors INTEGER NOT NULL,
-                    reverted INTEGER NOT NULL DEFAULT 0,
-                    operations_json TEXT NOT NULL
-                );
-                """
-            )
-            # Safe migration for existing v1.0 DBs lacking 'state' column
-            cols = {r["name"] for r in conn.execute("PRAGMA table_info(batches)").fetchall()}
-            if "state" not in cols:
-                conn.execute("ALTER TABLE batches ADD COLUMN state TEXT NOT NULL DEFAULT 'completed'")
-
     # --- Folders ---
     def list_folders(self) -> list[WatchFolder]:
         with self._connect() as conn:
@@ -107,6 +53,7 @@ class Storage:
                 path=r["path"],
                 recursive=bool(r["recursive"]),
                 enabled=bool(r["enabled"]),
+                allowed_targets=json.loads(r["allowed_targets_json"] or "[]"),
                 created_at=r["created_at"],
             )
             for r in rows
@@ -123,6 +70,7 @@ class Storage:
             path=r["path"],
             recursive=bool(r["recursive"]),
             enabled=bool(r["enabled"]),
+            allowed_targets=json.loads(r["allowed_targets_json"] or "[]"),
             created_at=r["created_at"],
         )
 
@@ -132,13 +80,14 @@ class Storage:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO folders (id, name, path, recursive, enabled, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO folders (id, name, path, recursive, enabled, allowed_targets_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name=excluded.name,
                     path=excluded.path,
                     recursive=excluded.recursive,
-                    enabled=excluded.enabled
+                    enabled=excluded.enabled,
+                    allowed_targets_json=excluded.allowed_targets_json
                 """,
                 (
                     folder.id,
@@ -146,6 +95,7 @@ class Storage:
                     str(Path(folder.path).expanduser().resolve()),
                     int(folder.recursive),
                     int(folder.enabled),
+                    json.dumps(folder.allowed_targets),
                     folder.created_at,
                 ),
             )
@@ -248,19 +198,29 @@ class Storage:
         return cur.rowcount > 0
 
     # --- Batches, Journal & History ---
-
     def save_operation(self, batch: ExecutionBatch, op: PlannedOperation) -> None:
-        """O(1) WAL persistence for a single operation transition."""
+        """O(1) WAL persistence for a single operation transition without overwriting existing metadata."""
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO batch_operations (batch_id, op_index, op_json) VALUES (?, ?, ?)",
+                """
+                INSERT INTO batch_operations (batch_id, op_index, op_json)
+                VALUES (?, ?, ?)
+                ON CONFLICT(batch_id, op_index) DO UPDATE SET op_json=excluded.op_json
+                """,
                 (batch.batch_id, op.op_index, json.dumps(_to_dict(op))),
             )
             conn.execute(
                 """
-                INSERT OR REPLACE INTO batches
+                INSERT INTO batches
                 (batch_id, timestamp, dry_run, folder_id, state, total_scanned, total_matched, total_executed, total_errors, reverted, operations_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]')
+                ON CONFLICT(batch_id) DO UPDATE SET
+                    state=excluded.state,
+                    total_scanned=excluded.total_scanned,
+                    total_matched=excluded.total_matched,
+                    total_executed=excluded.total_executed,
+                    total_errors=excluded.total_errors,
+                    reverted=excluded.reverted
                 """,
                 (
                     batch.batch_id,
@@ -283,21 +243,31 @@ class Storage:
         ).fetchall()
         if op_rows:
             return [PlannedOperation(**json.loads(r["op_json"])) for r in op_rows]
-        return [PlannedOperation(**o) for o in json.loads(row["operations_json"])]
+        return [PlannedOperation(**o) for o in json.loads(row["operations_json"] or "[]")]
 
     def save_batch(self, batch: ExecutionBatch) -> None:
-        ops_json = json.dumps([_to_dict(op) for op in batch.operations])
         with self._connect() as conn:
             for op in batch.operations:
                 conn.execute(
-                    "INSERT OR REPLACE INTO batch_operations (batch_id, op_index, op_json) VALUES (?, ?, ?)",
+                    """
+                    INSERT INTO batch_operations (batch_id, op_index, op_json)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(batch_id, op_index) DO UPDATE SET op_json=excluded.op_json
+                    """,
                     (batch.batch_id, op.op_index, json.dumps(_to_dict(op))),
                 )
             conn.execute(
                 """
-                INSERT OR REPLACE INTO batches
+                INSERT INTO batches
                 (batch_id, timestamp, dry_run, folder_id, state, total_scanned, total_matched, total_executed, total_errors, reverted, operations_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]')
+                ON CONFLICT(batch_id) DO UPDATE SET
+                    state=excluded.state,
+                    total_scanned=excluded.total_scanned,
+                    total_matched=excluded.total_matched,
+                    total_executed=excluded.total_executed,
+                    total_errors=excluded.total_errors,
+                    reverted=excluded.reverted
                 """,
                 (
                     batch.batch_id,
@@ -310,7 +280,6 @@ class Storage:
                     batch.total_executed,
                     batch.total_errors,
                     int(batch.reverted),
-                    ops_json,
                 ),
             )
 

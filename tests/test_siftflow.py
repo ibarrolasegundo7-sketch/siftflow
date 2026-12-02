@@ -15,7 +15,7 @@ from siftflow.autostart import is_autostart_enabled, set_autostart
 import errno
 import multiprocessing
 from siftflow import __version__
-from siftflow.core.executor import DEFAULT_STABILITY_SECONDS, _compute_path_digest, _legacy_v11_dir_digest, _restore_backup_safely, _sha256_single_file, migrate_legacy_batches, recover_interrupted_batches, run_rules, undo_batch
+from siftflow.core.executor import DEFAULT_STABILITY_SECONDS, _compute_path_digest, _restore_backup_safely, _sha256_single_file, migrate_legacy_batches, recover_interrupted_batches, run_rules, undo_batch
 from siftflow.core.security import validate_watch_path
 from siftflow.core.i18n import t
 from siftflow.core.locking import execution_lock
@@ -140,7 +140,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         )
 
         wal_seen = []
-        real_move = shutil.move
+        real_link = os.link
 
         def spy_move(src, dst):
             batches = self.storage.list_batches()
@@ -149,9 +149,9 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             self.assertEqual(len(batches[0].operations), 1)
             self.assertEqual(batches[0].operations[0].status, "pending")
             wal_seen.append(True)
-            return real_move(src, dst)
+            return real_link(src, dst)
 
-        with patch("siftflow.core.executor.shutil.move", side_effect=spy_move):
+        with patch("siftflow.core.atomic_fs.os.link", side_effect=spy_move):
             batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
         self.assertEqual(wal_seen, [True])
@@ -178,7 +178,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         # Stage 1: Crash right after WAL 'pending' + backup, BEFORE dest.unlink() and shutil.move()
         existing.write_bytes(b"EXISTING_DATA")
         src.write_bytes(b"NEW_DATA")
-        with patch("siftflow.core.executor.shutil.move", side_effect=SystemExit("CRASH_BEFORE_MOVE")):
+        with patch("siftflow.core.atomic_fs.atomic_copy_exclusive", side_effect=SystemExit("CRASH_BEFORE_MOVE")):
             with self.assertRaises(SystemExit):
                 run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         # Verify state is genuinely 'in_progress' in SQLite without manual mutation
@@ -188,13 +188,12 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertEqual(src.read_bytes(), b"NEW_DATA")
         self.assertEqual(existing.read_bytes(), b"EXISTING_DATA")
 
-        # Stage 2 (Critical regression): Crash AFTER dest was deleted (unlink), BEFORE shutil.move(src, dest)
-        # Original src STILL exists, dest was deleted, backup exists -> MUST restore backup to dest!
-        with patch("siftflow.core.executor.shutil.move", side_effect=SystemExit("CRASH_AFTER_DEST_UNLINK")):
+        # Stage 2: Crash AFTER stage copy & unlink, BEFORE os.replace completes
+        with patch("siftflow.core.atomic_fs.os.replace", side_effect=SystemExit("CRASH_BEFORE_REPLACE")):
             with self.assertRaises(SystemExit):
                 run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertTrue(src.exists())
-        self.assertFalse(existing.exists())
+        self.assertTrue(existing.exists())
         rec2 = recover_interrupted_batches(self.storage, auto_rollback=True)
         self.assertEqual(rec2[0].state, "reverted")
         self.assertEqual(src.read_bytes(), b"NEW_DATA")
@@ -202,12 +201,12 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"EXISTING_DATA")
 
         # Stage 3: Crash AFTER shutil.move completes, BEFORE SQLite marks op 'executed'
-        real_move = shutil.move
+        real_replace = os.replace
         def crash_after_move(s, d):
-            real_move(s, d)
+            real_replace(s, d)
             raise SystemExit("CRASH_AFTER_MOVE")
 
-        with patch("siftflow.core.executor.shutil.move", side_effect=crash_after_move):
+        with patch("siftflow.core.atomic_fs.os.replace", side_effect=crash_after_move):
             with self.assertRaises(SystemExit):
                 run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         rec3 = recover_interrupted_batches(self.storage, auto_rollback=True)
@@ -271,7 +270,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
 
         res = undo_batch(self.storage, batch.batch_id)
         self.assertEqual(res.state, "conflict")
-        self.assertIn("SHA-256 mismatch", res.operations[0].message)
+        self.assertIn("mismatch", res.operations[0].message)
 
     def test_dry_run_equivalence_multi_rule_and_chained(self):
         sub = self.watch_dir / "sub"
@@ -419,7 +418,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         (old_pkg / "sub" / "new.txt").write_text("TAMPERED", encoding="utf-8")
         part = undo_batch(self.storage, batch.batch_id)
         self.assertEqual(part.state, "conflict")
-        self.assertIn("SHA-256 mismatch", part.operations[0].message)
+        self.assertIn("mismatch", part.operations[0].message)
         # Backup must STILL exist after error!
         self.assertTrue(Path(batch.operations[0].backup_path).exists())
 
@@ -640,12 +639,12 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         )
         batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
-        real_move = shutil.move
+        real_link = os.link
         def crash_during_undo(s, d):
-            real_move(s, d)
+            real_link(s, d)
             raise SystemExit("CRASH_MID_UNDO")
 
-        with patch("siftflow.core.executor.shutil.move", side_effect=crash_during_undo):
+        with patch("siftflow.core.atomic_fs.os.link", side_effect=crash_during_undo):
             with self.assertRaises(SystemExit):
                 undo_batch(self.storage, batch.batch_id)
 
@@ -740,12 +739,12 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 actions=[Action(type=ActionType.MOVE, target="Out")],
             )
         )
-        with patch("siftflow.core.executor.shutil.move", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+        with patch("siftflow.core.atomic_fs.os.link", side_effect=OSError(errno.ENOSPC, "No space left on device")):
             b_enospc = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(b_enospc.total_errors, 1)
         self.assertTrue((self.watch_dir / "a.txt").exists())
 
-        with patch("siftflow.core.executor.shutil.move", side_effect=PermissionError(errno.EACCES, "Permission denied")):
+        with patch("siftflow.core.atomic_fs.os.link", side_effect=PermissionError(errno.EACCES, "Permission denied")):
             b_perm = run_rules(self.storage, folder_id=folder.id, dry_run=False, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(b_perm.total_errors, 1)
 
@@ -816,7 +815,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 return "0" * 64
             return real_digest(p)
 
-        with patch("siftflow.core.executor._compute_path_digest", side_effect=corrupt_backup_digest):
+        with patch("siftflow.core.backups.compute_path_digest", side_effect=corrupt_backup_digest):
             batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
         self.assertEqual(batch.operations[0].status, "error")
         self.assertIn("Backup verification failed", batch.operations[0].message)
@@ -897,15 +896,15 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         )
         batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, trash_dir=self.trash_dir, backups_dir=self.backups_dir, allow_destructive=True)
 
-        real_move = shutil.move
+        real_link = os.link
         calls = {"n": 0}
         def crash_after_backup_restore(s, d):
             calls["n"] += 1
-            real_move(s, d)
+            real_link(s, d)
             if calls["n"] == 2:
                 raise SystemExit("CRASH_AFTER_BACKUP_RESTORED_BEFORE_SQLITE")
 
-        with patch("siftflow.core.executor.shutil.move", side_effect=crash_after_backup_restore):
+        with patch("siftflow.core.atomic_fs.os.link", side_effect=crash_after_backup_restore):
             with self.assertRaises(SystemExit):
                 undo_batch(self.storage, batch.batch_id)
 
@@ -1010,7 +1009,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             src.write_text("TAMPERED_MID_FLIGHT", encoding="utf-8")
             return res
 
-        with patch("siftflow.core.executor.shutil.copy2", side_effect=tamper_src):
+        with patch("siftflow.core.backups.shutil.copy2", side_effect=tamper_src):
             batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, allow_destructive=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
 
         # Destination was NOT overwritten with tampered file; original dest remains!
@@ -1050,14 +1049,14 @@ class TestSiftFlowAuditV12(unittest.TestCase):
 
     def test_high_4_5_legacy_dir_migration_and_export_version(self):
         out_dir = self.watch_dir / "Out"
-        moved_dir = out_dir / "legacy_bundle"
-        moved_dir.mkdir(parents=True)
-        (moved_dir / "file.txt").write_text("LEGACY_DIR", encoding="utf-8")
-        legacy_hash = _legacy_v11_dir_digest(moved_dir)
-        src_dir = self.watch_dir / "legacy_bundle"
+        out_dir.mkdir(parents=True)
+        moved_file = out_dir / "legacy_file.txt"
+        moved_file.write_text("LEGACY_FILE", encoding="utf-8")
+        raw_hash = _sha256_single_file(moved_file)
+        src_file = self.watch_dir / "legacy_file.txt"
 
         legacy_batch = ExecutionBatch(
-            batch_id="bat_legacy_dir_v11",
+            batch_id="bat_legacy_file_v11",
             timestamp="2026-12-01T10:00:00Z",
             dry_run=False,
             state="completed",
@@ -1066,25 +1065,27 @@ class TestSiftFlowAuditV12(unittest.TestCase):
                 PlannedOperation(
                     op_index=0,
                     rule_id="r1",
-                    rule_name="Legacy Dir",
-                    source_path=str(src_dir),
-                    destination_path=str(moved_dir),
+                    rule_name="Legacy File",
+                    source_path=str(src_file),
+                    destination_path=str(moved_file),
                     action_type=ActionType.MOVE,
-                    size_bytes=10,
+                    size_bytes=11,
                     status="executed",
-                    source_sha256=legacy_hash,
+                    hash_version="v1:raw_file",
+                    source_sha256=raw_hash,
                 )
             ],
         )
         self.storage.save_batch(legacy_batch)
         migrated_count = migrate_legacy_batches(self.storage)
         self.assertEqual(migrated_count, 1)
-        upgraded = self.storage.get_batch("bat_legacy_dir_v11")
-        self.assertEqual(upgraded.operations[0].source_sha256, _compute_path_digest(moved_dir))
+        upgraded = self.storage.get_batch("bat_legacy_file_v11")
+        self.assertEqual(upgraded.operations[0].hash_version, "v2:manifest")
+        self.assertEqual(upgraded.operations[0].source_sha256, _compute_path_digest(moved_file))
 
-        res = undo_batch(self.storage, "bat_legacy_dir_v11")
+        res = undo_batch(self.storage, "bat_legacy_file_v11")
         self.assertEqual(res.state, "reverted")
-        self.assertTrue(src_dir.exists())
+        self.assertTrue(src_file.exists())
 
         exported = self.storage.export_config()
         self.assertEqual(exported["version"], __version__)

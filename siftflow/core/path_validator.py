@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+FORBIDDEN_POSIX_SYSTEM_ROOTS = (
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/proc",
+    "/root",
+    "/sbin",
+    "/sys",
+    "/usr",
+)
+
+FORBIDDEN_WINDOWS_SYSTEM_ROOTS = (
+    "c:\\windows",
+    "c:\\program files",
+    "c:\\program files (x86)",
+)
+
+
+def get_default_data_dir() -> Path:
+    return Path.home() / ".siftflow"
+
+
+def is_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def is_symlink_or_junction(path: Path) -> bool:
+    """
+    Detect POSIX/Windows symlinks AND Windows NTFS directory junctions (reparse points).
+    Returns False for valid nonexistent paths; raises PermissionError/OSError on real access failures.
+    """
+    if path.is_symlink():
+        return True
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+        return True
+    return False
+
+
+def is_forbidden_system_path(resolved: Path) -> bool:
+    if resolved == resolved.parent:
+        return True
+    norm = str(resolved).rstrip("/\\").lower() or "/"
+    if os.name == "nt":
+        for win_root in FORBIDDEN_WINDOWS_SYSTEM_ROOTS:
+            if norm == win_root or norm.startswith(win_root + "\\"):
+                return True
+    else:
+        if norm == "/var":
+            return True
+        for posix_root in FORBIDDEN_POSIX_SYSTEM_ROOTS:
+            if norm == posix_root or norm.startswith(posix_root + "/"):
+                return True
+    return False
+
+
+def validate_watch_path(raw_path: str, data_dir: Path | None = None) -> Path:
+    if not raw_path or not raw_path.strip():
+        raise ValueError("Watch folder path cannot be empty")
+    p = Path(raw_path).expanduser()
+
+    for candidate in (p, *p.parents):
+        try:
+            if is_symlink_or_junction(candidate):
+                raise ValueError(f"Watch folder or ancestor cannot be a symlink or junction: {candidate}")
+        except PermissionError as exc:
+            raise PermissionError(f"Insufficient permissions to access '{candidate}': {exc}") from exc
+
+    resolved = p.resolve()
+    if is_forbidden_system_path(resolved):
+        raise ValueError(f"Refusing system directory or subdirectory as watch folder: {resolved}")
+
+    internal = (data_dir or get_default_data_dir()).resolve()
+    if is_within(resolved, internal):
+        raise ValueError("Cannot watch SiftFlow internal data directory")
+    return resolved
+
+
+def validate_destination_path(
+    src: Path,
+    dest: Path,
+    base_resolved: Path,
+    trash_dir: Path,
+    data_dir: Path,
+    allowed_targets: list[str] | None = None,
+) -> Path:
+    """Validate destination paths (both relative and absolute) against security invariants."""
+    dest_resolved = dest.resolve()
+    src_resolved = src.resolve()
+
+    if is_forbidden_system_path(dest_resolved):
+        raise ValueError(f"Refusing system directory as destination: {dest_resolved}")
+
+    # Allow trash_dir explicitly, block other internal SiftFlow paths
+    trash_resolved = trash_dir.resolve()
+    data_resolved = data_dir.resolve()
+    if is_within(dest_resolved, data_resolved) and not is_within(dest_resolved, trash_resolved):
+        raise ValueError(f"Refusing internal SiftFlow directory as destination: {dest_resolved}")
+
+    for candidate in (dest, *dest.parents):
+        if is_symlink_or_junction(candidate):
+            raise ValueError(f"Destination or ancestor cannot be a symlink or junction: {candidate}")
+
+    # Prevent moving/copying a directory into itself
+    if src.is_dir() and is_within(dest_resolved, src_resolved):
+        raise ValueError(f"Destination '{dest_resolved}' cannot be inside source directory '{src_resolved}'")
+
+    # If allowed_targets are explicitly configured on WatchFolder, enforce them for non-trash destinations
+    if allowed_targets and not is_within(dest_resolved, trash_resolved):
+        allowed_roots = [base_resolved] + [Path(t).expanduser().resolve() for t in allowed_targets]
+        if not any(is_within(dest_resolved, r) for r in allowed_roots):
+            raise ValueError(f"Destination '{dest_resolved}' is outside authorized folder roots")
+
+    return dest_resolved
+
+
+def validate_safe_deletion_target(target: Path, allowed_roots: list[Path] | None = None) -> Path:
+    raw = str(target).strip()
+    if not raw or raw in (".", ".."):
+        raise ValueError(f"Refusing unsafe deletion target: '{raw}'")
+    if is_symlink_or_junction(target):
+        raise ValueError(f"Refusing deletion of symlink/junction: '{target}'")
+    resolved = target.resolve()
+    if is_forbidden_system_path(resolved):
+        raise ValueError(f"Refusing deletion of system directory: '{resolved}'")
+    if resolved == Path.cwd().resolve():
+        raise ValueError(f"Refusing deletion of current working directory: '{resolved}'")
+    if allowed_roots is not None:
+        if not any(is_within(resolved, r.resolve()) for r in allowed_roots):
+            raise ValueError(f"Deletion target '{resolved}' is outside allowed roots")
+    return resolved

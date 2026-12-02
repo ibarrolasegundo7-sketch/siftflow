@@ -5,6 +5,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -70,6 +71,12 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
         host_only = host_header.split(":")[0].lower()
         if host_only and host_only not in ALLOWED_HOSTS:
             return JSONResponse(status_code=403, content={"detail": "Forbidden host header"})
+        for hdr in ("origin", "referer"):
+            val = request.headers.get(hdr)
+            if val:
+                parsed = urlparse(val)
+                if parsed.hostname and parsed.hostname.lower() not in ALLOWED_HOSTS:
+                    return JSONResponse(status_code=403, content={"detail": f"Forbidden {hdr} header"})
         return await call_next(request)
 
     def require_token(

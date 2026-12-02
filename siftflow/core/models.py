@@ -68,18 +68,25 @@ class WatchFolder(BaseModel):
     path: str
     recursive: bool = False
     enabled: bool = True
+    allowed_targets: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
+HashVersion = Literal["v2:manifest", "v1:raw_file", "v1:legacy_dir", "none"]
+
 OperationStatus = Literal[
     "planned",
+    "validated",
     "rejected",
     "backup_started",
     "backup_verified",
+    "exec_prepared",
     "pending",
+    "exec_applied",
     "executed",
     "skipped",
     "restore_started",
+    "restore_applied",
     "reverted",
     "conflict",
     "error",
@@ -107,6 +114,7 @@ class PlannedOperation(BaseModel):
     size_bytes: int
     status: OperationStatus = "planned"
     message: str = ""
+    hash_version: HashVersion = "v2:manifest"
     backup_path: str | None = None
     backup_sha256: str | None = None
     overwritten_existing: bool = False
@@ -129,7 +137,7 @@ class ExecutionBatch(BaseModel):
 
 
 class ImportConfigPayload(BaseModel):
-    version: str = "1.2.0-beta.3"
+    version: str = "1.3.0-beta.1"
     confirm_destructive: bool = False
     folders: list[WatchFolder] = Field(default_factory=list)
     rules: list[Rule] = Field(default_factory=list)

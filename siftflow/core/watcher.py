@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from .executor import run_rules
 from .models import ExecutionBatch
-from .security import is_symlink_or_junction
+from .path_validator import is_symlink_or_junction
 from .storage import Storage
 
 try:
@@ -21,9 +22,8 @@ except ImportError:
 
 class FolderWatcher:
     """
-    Cross-platform folder watcher with dynamic Watchdog folder syncing,
-    trailing-edge debounce (zero lost events), ordered shutdown waiting for active workers,
-    and tight self-event anti-loop filtering.
+    Resilient cross-platform folder watcher with dynamic Watchdog folder syncing,
+    trailing-edge debounce, isolated error reporting, and ordered shutdown.
     """
 
     def __init__(
@@ -50,6 +50,7 @@ class FolderWatcher:
         self._self_paths: dict[str, float] = {}
         self._active_watches: dict[str, tuple[str, bool, Any]] = {}
         self._active_workers: set[threading.Thread] = set()
+        self.recent_errors: list[dict[str, str]] = []
         self._lock = threading.Lock()
 
     @property
@@ -65,6 +66,18 @@ class FolderWatcher:
     @property
     def is_paused(self) -> bool:
         return self._paused.is_set()
+
+    def _record_error(self, folder_id: str, exc: Exception) -> None:
+        with self._lock:
+            self.recent_errors.append(
+                {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "folder_id": folder_id,
+                    "error": str(exc),
+                }
+            )
+            if len(self.recent_errors) > 100:
+                self.recent_errors = self.recent_errors[-100:]
 
     def _record_self_paths(self, batch: ExecutionBatch) -> None:
         expiry = time.monotonic() + 0.4
@@ -122,6 +135,8 @@ class FolderWatcher:
             self._record_self_paths(batch)
             if batch.operations and self.on_batch:
                 self.on_batch(batch)
+        except Exception as exc:
+            self._record_error(folder_id, exc)
         finally:
             rerun = False
             with self._lock:
@@ -138,9 +153,12 @@ class FolderWatcher:
         for folder in self.storage.list_folders():
             if not folder.enabled:
                 continue
-            fpath = Path(folder.path).expanduser().resolve()
-            if fpath.exists() and fpath.is_dir() and not is_symlink_or_junction(fpath):
-                desired[folder.id] = (str(fpath), folder.recursive)
+            try:
+                fpath = Path(folder.path).expanduser().resolve()
+                if fpath.exists() and fpath.is_dir() and not is_symlink_or_junction(fpath):
+                    desired[folder.id] = (str(fpath), folder.recursive)
+            except OSError as exc:
+                self._record_error(folder.id, exc)
 
         for fid in list(self._active_watches.keys()):
             old_path, old_rec, watch_handle = self._active_watches[fid]
@@ -153,21 +171,27 @@ class FolderWatcher:
 
         for fid, (fpath_str, rec) in desired.items():
             if fid not in self._active_watches:
-                watch_handle = observer.schedule(handler_factory(fid), fpath_str, recursive=rec)
-                self._active_watches[fid] = (fpath_str, rec, watch_handle)
+                try:
+                    watch_handle = observer.schedule(handler_factory(fid), fpath_str, recursive=rec)
+                    self._active_watches[fid] = (fpath_str, rec, watch_handle)
+                except Exception as exc:
+                    self._record_error(fid, exc)
 
     def _scan_snapshot(self, folder_path: Path, recursive: bool) -> dict[str, float]:
         snap: dict[str, float] = {}
-        if not folder_path.exists() or not folder_path.is_dir() or is_symlink_or_junction(folder_path):
+        try:
+            if not folder_path.exists() or not folder_path.is_dir() or is_symlink_or_junction(folder_path):
+                return snap
+            items = folder_path.rglob("*") if recursive else folder_path.iterdir()
+            for item in items:
+                try:
+                    if item.name.startswith(".") or is_symlink_or_junction(item):
+                        continue
+                    snap[str(item)] = item.stat().st_mtime
+                except OSError:
+                    continue
+        except OSError:
             return snap
-        items = folder_path.rglob("*") if recursive else folder_path.iterdir()
-        for item in items:
-            if item.name.startswith(".") or is_symlink_or_junction(item):
-                continue
-            try:
-                snap[str(item)] = item.stat().st_mtime
-            except OSError:
-                continue
         return snap
 
     def poll_once(self) -> list[ExecutionBatch]:
@@ -177,23 +201,26 @@ class FolderWatcher:
         for folder in self.storage.list_folders():
             if not folder.enabled or self._stop_event.is_set():
                 continue
-            fpath = Path(folder.path).expanduser()
-            current = self._scan_snapshot(fpath, folder.recursive)
-            prev = self._snapshots.get(folder.id)
-            if prev is None or current != prev:
-                batch = run_rules(
-                    self.storage,
-                    folder_id=folder.id,
-                    dry_run=False,
-                    stability_seconds=self.stability_seconds,
-                    allow_destructive=self.allow_destructive,
-                )
-                self._record_self_paths(batch)
-                self._snapshots[folder.id] = self._scan_snapshot(fpath, folder.recursive)
-                if batch.operations:
-                    batches.append(batch)
-                    if self.on_batch:
-                        self.on_batch(batch)
+            try:
+                fpath = Path(folder.path).expanduser()
+                current = self._scan_snapshot(fpath, folder.recursive)
+                prev = self._snapshots.get(folder.id)
+                if prev is None or current != prev:
+                    batch = run_rules(
+                        self.storage,
+                        folder_id=folder.id,
+                        dry_run=False,
+                        stability_seconds=self.stability_seconds,
+                        allow_destructive=self.allow_destructive,
+                    )
+                    self._record_self_paths(batch)
+                    self._snapshots[folder.id] = self._scan_snapshot(fpath, folder.recursive)
+                    if batch.operations:
+                        batches.append(batch)
+                        if self.on_batch:
+                            self.on_batch(batch)
+            except Exception as exc:
+                self._record_error(folder.id, exc)
         return batches
 
     def start_blocking(self) -> None:
@@ -229,7 +256,6 @@ class FolderWatcher:
                 self._stop_event.wait(self.interval_seconds)
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Ordered shutdown: cancel timers, signal stop, and wait for active worker threads."""
         self._stop_event.set()
         with self._lock:
             for t in self._timers.values():
