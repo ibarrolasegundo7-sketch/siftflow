@@ -37,7 +37,7 @@ def compute_rules_digest(
             "conditions": [(c.type.value, c.value, c.negate) for c in r.conditions],
             "actions": [(a.type.value, a.target, a.collision.value) for a in r.actions],
         }
-        for r in sorted(rules, key=lambda x: (x.priority, x.id))
+        for r in sorted(rules, key=lambda x: (x.priority, x.created_at, x.id))
     ]
     if folders is not None:
         folders_payload = [

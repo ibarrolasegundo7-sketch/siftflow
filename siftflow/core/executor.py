@@ -20,7 +20,7 @@ from .models import (
     PlannedOperation,
     Rule,
 )
-from .path_validator import get_default_data_dir, is_symlink_or_junction
+from .path_validator import get_default_data_dir, is_symlink_or_junction, validate_watch_path
 from .planner import (
     compute_validated_destination,
     is_already_in_rule_target,
@@ -83,6 +83,46 @@ def migrate_legacy_batches(storage: Storage) -> int:
             migrated += 1
     return migrated
 
+
+def _build_verified_zip(current_src: Path, tmp_zip: Path, expected_src_sha: str) -> None:
+    """Create a ZIP archive preserving empty directories, rejecting symlinks, and verifying integrity."""
+    if is_symlink_or_junction(current_src):
+        raise RuntimeError(f"Refusing symlink/junction ZIP source: '{current_src}'")
+    expected_entries = 0
+    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        if current_src.is_dir():
+            root_arc = current_src.name
+            zf.writestr(root_arc + "/", b"")
+            expected_entries += 1
+            for dirpath, dirnames, filenames in os.walk(str(current_src), followlinks=False):
+                dp = Path(dirpath)
+                rel_dir = dp.relative_to(current_src.parent).as_posix()
+                for d in sorted(dirnames):
+                    sub = dp / d
+                    if is_symlink_or_junction(sub):
+                        raise RuntimeError(f"Refusing symlink/junction inside ZIP source: '{sub}'")
+                    zf.writestr(f"{rel_dir}/{d}/", b"")
+                    expected_entries += 1
+                for f in sorted(filenames):
+                    sub = dp / f
+                    if is_symlink_or_junction(sub) or not sub.is_file():
+                        raise RuntimeError(f"Refusing unsafe/non-regular entry in ZIP source: '{sub}'")
+                    zf.write(sub, f"{rel_dir}/{f}")
+                    expected_entries += 1
+        elif current_src.is_file():
+            zf.write(current_src, current_src.name)
+            expected_entries += 1
+        else:
+            raise RuntimeError(f"Refusing non-regular ZIP source: '{current_src}'")
+
+    if compute_path_digest(current_src) != expected_src_sha:
+        raise RuntimeError("TOCTOU: source modified during ZIP creation")
+    with zipfile.ZipFile(tmp_zip, "r") as zf_check:
+        bad = zf_check.testzip()
+        if bad is not None:
+            raise RuntimeError(f"ZIP integrity check failed on entry '{bad}'")
+        if len(zf_check.namelist()) != expected_entries:
+            raise RuntimeError("ZIP entry count verification failed")
 
 def _lock_path_for(storage: Storage) -> Path:
     return storage.db_path.parent / "siftflow.lock"
@@ -174,11 +214,11 @@ def _run_rules_locked(
     for folder in folders:
         if not folder.enabled:
             continue
-        base_resolved = Path(folder.path).expanduser().resolve()
         try:
+            base_resolved = validate_watch_path(folder.path, data_dir=data_dir_resolved)
             if not base_resolved.exists() or not base_resolved.is_dir() or is_symlink_or_junction(base_resolved):
                 continue
-        except OSError:
+        except (OSError, ValueError):
             continue
 
         rules = rules_by_folder.get(folder.id, ())
@@ -418,14 +458,8 @@ def _run_rules_locked(
                                 tmp_zip = final_dest.with_name(f".siftflow_zip_{uuid.uuid4().hex}.tmp.zip")
                                 tmp_zip_dev_ino: tuple[int, int] | None = None
                                 try:
-                                    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-                                        tmp_zip_dev_ino = read_fs_identity(tmp_zip)[:2]
-                                        if current_src.is_dir():
-                                            for sub in current_src.rglob("*"):
-                                                if sub.is_file() and not is_symlink_or_junction(sub):
-                                                    zf.write(sub, sub.relative_to(current_src.parent))
-                                        else:
-                                            zf.write(current_src, current_src.name)
+                                    _build_verified_zip(current_src, tmp_zip, src_sha)
+                                    tmp_zip_dev_ino = read_fs_identity(tmp_zip)[:2]
                                     op.dest_sha256 = compute_path_digest(tmp_zip)
                                     storage.save_operation(batch, op)
                                     if final_dest.exists() and compute_path_digest(final_dest) != orig_dest_sha:
@@ -478,14 +512,8 @@ def _run_rules_locked(
                                         tmp_zip_dev_ino2: tuple[int, int] | None = None
                                         try:
                                             attempt_dest.parent.mkdir(parents=True, exist_ok=True)
-                                            with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-                                                tmp_zip_dev_ino2 = read_fs_identity(tmp_zip)[:2]
-                                                if current_src.is_dir():
-                                                    for sub in current_src.rglob("*"):
-                                                        if sub.is_file() and not is_symlink_or_junction(sub):
-                                                            zf.write(sub, sub.relative_to(current_src.parent))
-                                                else:
-                                                    zf.write(current_src, current_src.name)
+                                            _build_verified_zip(current_src, tmp_zip, src_sha)
+                                            tmp_zip_dev_ino2 = read_fs_identity(tmp_zip)[:2]
                                             op.dest_sha256 = compute_path_digest(tmp_zip)
                                             storage.save_operation(batch, op)
                                             # Atomic link/no-clobber publish for ZIP

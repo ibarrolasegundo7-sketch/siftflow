@@ -1,4 +1,4 @@
-# SiftFlow Threat Model & Cross-Platform Guarantees (v1.3.0-beta.4)
+# SiftFlow Threat Model & Cross-Platform Guarantees (v1.3.0-beta.5)
 
 ## 1. Security & Integrity Controls
 - **Path Validation (`core/path_validator.py`):** Validates watch folders, destinations, and deletion targets against system directories, internal `.siftflow` directories, self-nesting, and unauthorized roots. Symlinks and Windows NTFS directory junctions (`FILE_ATTRIBUTE_REPARSE_POINT`) are checked across the full ancestor chain both before and after `Path.resolve()`.

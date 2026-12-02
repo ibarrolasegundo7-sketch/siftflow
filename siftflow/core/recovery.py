@@ -247,10 +247,19 @@ def undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> E
                     ok_s, msg_s = verify_path_identity(src, op.source_sha256, hash_version=hver)
                     if not ok_s:
                         raise ValueError(f"Aborted undo (even with force): original '{src}' modified ({msg_s}); keeping sole surviving copy '{dest}'")
-                    if not force:
-                        ok_d, msg_d = verify_path_identity(dest, op.source_sha256, hash_version=hver)
-                        if not ok_d:
-                            raise ValueError(f"Aborted undo for '{dest}': {msg_d}")
+                    ok_d, msg_d = verify_path_identity(dest, op.source_sha256, hash_version=hver)
+                    if not ok_d:
+                        if force:
+                            q_dir = storage.db_path.parent / "quarantine" / batch.batch_id
+                            q_dir.mkdir(parents=True, exist_ok=True)
+                            q_dest = q_dir / f"{op.op_index}_{dest.name}"
+                            d_cur = compute_path_digest(dest)
+                            if d_cur is not None and not q_dest.exists():
+                                atomic_move_no_clobber(dest, q_dest, d_cur)
+                                raise ValueError(
+                                    f"Modified copy quarantined at '{q_dest}' (not deleted under force=True): {msg_d}"
+                                )
+                        raise ValueError(f"Aborted undo for '{dest}': {msg_d}")
 
                     if dest.is_dir():
                         shutil.rmtree(dest)
@@ -273,10 +282,19 @@ def undo_batch_locked(storage: Storage, batch_id: str, force: bool = False) -> E
                     ok_s, msg_s = verify_path_identity(src, op.source_sha256, hash_version=hver)
                     if not ok_s:
                         raise ValueError(f"Aborted undo (even with force): original '{src}' modified ({msg_s}); keeping sole surviving archive '{dest}'")
-                    if not force:
-                        ok_z, msg_z = verify_path_identity(dest, op.dest_sha256, hash_version="v2:manifest")
-                        if not ok_z:
-                            raise ValueError(f"Aborted undo for '{dest}': {msg_z}")
+                    ok_z, msg_z = verify_path_identity(dest, op.dest_sha256, hash_version="v2:manifest")
+                    if not ok_z:
+                        if force:
+                            q_dir = storage.db_path.parent / "quarantine" / batch.batch_id
+                            q_dir.mkdir(parents=True, exist_ok=True)
+                            q_dest = q_dir / f"{op.op_index}_{dest.name}"
+                            z_cur = compute_path_digest(dest)
+                            if z_cur is not None and not q_dest.exists():
+                                atomic_move_no_clobber(dest, q_dest, z_cur)
+                                raise ValueError(
+                                    f"Modified archive quarantined at '{q_dest}' (not deleted under force=True): {msg_z}"
+                                )
+                        raise ValueError(f"Aborted undo for '{dest}': {msg_z}")
                     dest.unlink()
                 elif not src.exists():
                     raise FileNotFoundError(f"Conflict: neither original '{src}' nor archive '{dest}' exists")

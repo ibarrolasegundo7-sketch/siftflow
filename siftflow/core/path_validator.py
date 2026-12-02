@@ -135,11 +135,16 @@ def validate_destination_path(
     if src.is_dir() and is_within(dest_resolved, src_resolved):
         raise ValueError(f"Destination '{dest_resolved}' cannot be inside source directory '{src_resolved}'")
 
-    # If allowed_targets are explicitly configured on WatchFolder, enforce them for non-trash destinations
-    if allowed_targets and not is_within(dest_resolved, trash_resolved):
-        allowed_roots = [base_resolved] + [Path(t).expanduser().resolve() for t in allowed_targets]
+    # Explicit policy: external destinations outside base_resolved are forbidden unless explicitly permitted in allowed_targets
+    if not is_within(dest_resolved, trash_resolved):
+        allowed_roots = [base_resolved] + [
+            assert_no_symlink_or_junction_in_chain(Path(t).expanduser(), label="Allowed target")
+            for t in (allowed_targets or [])
+        ]
         if not any(is_within(dest_resolved, r) for r in allowed_roots):
-            raise ValueError(f"Destination '{dest_resolved}' is outside authorized folder roots")
+            raise ValueError(
+                f"Destination '{dest_resolved}' is outside authorized folder roots (external target not in allowed_targets)"
+            )
 
     return dest_resolved
 

@@ -112,12 +112,12 @@ class Storage:
         with self._connect() as conn:
             if folder_id:
                 rows = conn.execute(
-                    "SELECT * FROM rules WHERE folder_id = ? ORDER BY priority ASC, created_at ASC",
+                    "SELECT * FROM rules WHERE folder_id = ? ORDER BY priority ASC, created_at ASC, id ASC",
                     (folder_id,),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM rules ORDER BY priority ASC, created_at ASC"
+                    "SELECT * FROM rules ORDER BY priority ASC, created_at ASC, id ASC"
                 ).fetchall()
         return [
             Rule(

@@ -362,8 +362,10 @@ class TestSiftFlowAuditV12(unittest.TestCase):
 
         t1 = threading.Thread(target=worker, args=(1,))
         t2 = threading.Thread(target=worker, args=(2,))
-        t1.start(); t2.start()
-        t1.join(); t2.join()
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
         # No interleaving
         self.assertTrue(
             order == ["start-1", "end-1", "start-2", "end-2"]
@@ -601,7 +603,9 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         d1 = self.base / "tree1"
         d2 = self.base / "tree2"
         d3 = self.base / "tree3_empty_sub"
-        d1.mkdir(); d2.mkdir(); d3.mkdir()
+        d1.mkdir()
+        d2.mkdir()
+        d3.mkdir()
 
         # Ambiguous boundary test: file 'a_b' vs dir 'a' / file 'b'
         (d1 / "a_b").write_bytes(b"hello")
@@ -720,8 +724,10 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         q = ctx.Queue()
         p1 = ctx.Process(target=_mp_worker, args=(str(self.db_path), folder.id, str(self.trash_dir), str(self.backups_dir), q))
         p2 = ctx.Process(target=_mp_worker, args=(str(self.db_path), folder.id, str(self.trash_dir), str(self.backups_dir), q))
-        p1.start(); p2.start()
-        p1.join(timeout=10); p2.join(timeout=10)
+        p1.start()
+        p2.start()
+        p1.join(timeout=10)
+        p2.join(timeout=10)
         res = [q.get(timeout=5), q.get(timeout=5)]
         self.assertTrue(all(r[0] == "ok" for r in res))
         self.assertEqual(sum(r[1] for r in res), 6)

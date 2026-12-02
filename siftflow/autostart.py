@@ -79,7 +79,7 @@ X-GNOME-Autostart-enabled=true
 """,
             encoding="utf-8",
         )
-        os.chmod(desktop_file, 0o755)
+        os.chmod(desktop_file, 0o700)
     else:
         if desktop_file.exists():
             desktop_file.unlink()

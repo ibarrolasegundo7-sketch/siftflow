@@ -89,19 +89,27 @@ def atomic_copy_exclusive(src: Path, dest: Path, expected_src_digest: str) -> tu
     dest.parent.mkdir(parents=True, exist_ok=True)
     if src.is_dir():
         _assert_dir_tree_has_no_symlinks(src)
-        # symlinks=True guarantees copytree never follows symlinks even on race
-        shutil.copytree(str(src), str(dest), symlinks=True, dirs_exist_ok=False)
-        created_ident = read_fs_identity(dest)
+        if dest.exists() or is_symlink_or_junction(dest):
+            raise FileExistsError(f"Destination '{dest}' already exists")
+        dir_stage = dest.with_name(f".siftflow_dirstage_{uuid.uuid4().hex}_{dest.name}")
+        stage_dev_ino: tuple[int, int] | None = None
         try:
-            _assert_dir_tree_has_no_symlinks(dest)
-            preserve_metadata(src, dest)
-            dest_digest = compute_path_digest(dest)
+            # symlinks=True guarantees copytree never follows symlinks even on race
+            shutil.copytree(str(src), str(dir_stage), symlinks=True, dirs_exist_ok=False)
+            st_ident = read_fs_identity(dir_stage)
+            stage_dev_ino = (st_ident[0], st_ident[1])
+            _assert_dir_tree_has_no_symlinks(dir_stage)
+            preserve_metadata(src, dir_stage)
+            dest_digest = compute_path_digest(dir_stage)
             if dest_digest != expected_src_digest:
                 raise RuntimeError(f"Copied directory '{dest}' failed digest verification")
+            if dest.exists() or is_symlink_or_junction(dest):
+                raise FileExistsError(f"Destination '{dest}' created concurrently")
+            os.rename(str(dir_stage), str(dest))
+            stage_dev_ino = None
             return read_fs_identity(dest)
-        except Exception:
-            _safe_cleanup_owned_path(dest, (created_ident[0], created_ident[1]))
-            raise
+        finally:
+            _safe_cleanup_owned_path(dir_stage, stage_dev_ino)
 
     src_lstat = src.lstat()
     # Create restrictively with 0o600 so private files are NEVER world-readable even mid-copy

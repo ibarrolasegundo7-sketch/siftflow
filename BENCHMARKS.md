@@ -1,4 +1,4 @@
-# SiftFlow Benchmarks (v1.3.0-beta.4)
+# SiftFlow Benchmarks (v1.3.0-beta.5)
 
 Measured on Linux `6.12.105+ (x86_64)`, Python `3.11.2`, using temporary directories (`tempfile.TemporaryDirectory`) with grouped batch snapshot stability enabled (`stability_seconds=0.05`).
 

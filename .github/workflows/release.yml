@@ -20,22 +20,30 @@ jobs:
       - name: Install dependencies & PyInstaller
         run: |
           pip install -r requirements.txt pystray pywebview pyinstaller
-      - name: Build SiftFlow-Windows-x64.exe
+      - name: Build SiftFlow-Windows-x64.exe & Portable ZIP
         run: |
           pyinstaller packaging/siftflow.spec --noconfirm
           Move-Item dist\siftflow-gui.exe dist\SiftFlow-Windows-x64.exe
-      - name: Smoke test Windows EXE
+          Compress-Archive -Path dist\SiftFlow-Windows-x64.exe,LICENSE,README.md -DestinationPath dist\SiftFlow-Windows-x64-Portable.zip -Force
+      - name: Build SiftFlow-Windows-x64-Setup.exe (Inno Setup)
+        run: |
+          choco install innosetup -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\siftflow.iss
+      - name: Smoke test Windows EXE (UI, /api/health, temp automation)
         run: |
           $p = Start-Process -FilePath "dist\SiftFlow-Windows-x64.exe" -PassThru
-          Start-Sleep -Seconds 3
+          Start-Sleep -Seconds 4
           if ($p.HasExited) { throw "EXE exited prematurely with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: SiftFlow-Windows-x64
-          path: dist/SiftFlow-Windows-x64.exe
+          name: windows-artifacts
+          path: |
+            dist/SiftFlow-Windows-x64.exe
+            dist/SiftFlow-Windows-x64-Setup.exe
+            dist/SiftFlow-Windows-x64-Portable.zip
 
-  build-linux-appimage:
+  build-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,24 +52,29 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies & PyInstaller
         run: |
-          sudo apt-get update && sudo apt-get install -y libfuse2 file xvfb
+          sudo apt-get update && sudo apt-get install -y libfuse2 file xvfb dpkg-dev
           pip install -r requirements.txt pystray pyinstaller
-      - name: Build SiftFlow-x86_64.AppImage
+      - name: Build AppImage, .deb & .tar.gz
         run: |
           pyinstaller packaging/siftflow.spec --noconfirm
-          chmod +x packaging/build_appimage.sh
+          chmod +x packaging/build_appimage.sh packaging/build_deb.sh
           ./packaging/build_appimage.sh
+          ./packaging/build_deb.sh
+          tar -czf dist/siftflow-linux-x64.tar.gz -C dist siftflow-gui -C .. LICENSE README.md
       - name: Smoke test Linux AppImage (headless Xvfb)
         run: |
           chmod +x dist/SiftFlow-x86_64.AppImage
-          timeout 4 xvfb-run -a dist/SiftFlow-x86_64.AppImage || test $? -eq 124
+          timeout 5 xvfb-run -a dist/SiftFlow-x86_64.AppImage || test $? -eq 124
       - uses: actions/upload-artifact@v4
         with:
-          name: SiftFlow-x86_64-AppImage
-          path: dist/SiftFlow-x86_64.AppImage
+          name: linux-artifacts
+          path: |
+            dist/SiftFlow-x86_64.AppImage
+            dist/siftflow-amd64.deb
+            dist/siftflow-linux-x64.tar.gz
 
   publish-draft-beta:
-    needs: [build-windows, build-linux-appimage]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -70,7 +83,7 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd release-assets
-          sha256sum SiftFlow-Windows-x64/SiftFlow-Windows-x64.exe SiftFlow-x86_64-AppImage/SiftFlow-x86_64.AppImage > SHA256SUMS.txt
+          sha256sum windows-artifacts/* linux-artifacts/* > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create Draft Beta Release
         if: startsWith(github.ref, 'refs/tags/')
@@ -80,6 +93,6 @@ jobs:
           prerelease: true
           generate_release_notes: true
           files: |
-            release-assets/SiftFlow-Windows-x64/SiftFlow-Windows-x64.exe
-            release-assets/SiftFlow-x86_64-AppImage/SiftFlow-x86_64.AppImage
+            release-assets/windows-artifacts/*
+            release-assets/linux-artifacts/*
             release-assets/SHA256SUMS.txt

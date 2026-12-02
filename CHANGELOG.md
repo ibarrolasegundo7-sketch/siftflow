@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.0-beta.5] - 2026-12-02
+
+### Fixed & Added (Distribution & Stabilization)
+- **CI & Security Dependencies (`.github/workflows/ci.yml`, `siftflow/autostart.py`, `requirements.txt`):** Separated Ruff, Bandit (`if: always()`), and `pip-audit` (`if: always()`); fixed Bandit `B103` (`0o700` on `.desktop`); updated `Pillow>=11.1.0`, `fastapi>=0.115.8`, `starlette>=0.46.0`.
+- **Exclusive Directory Staging (`core/atomic_fs.py`):** Directory copies now stage into `.siftflow_dirstage_*` and atomically `os.rename()` into `dest`, preventing partial directories on error.
+- **Quarantine on `Undo(force=True)` (`core/recovery.py`):** Modified `COPY`/`ARCHIVE_ZIP` destinations are quarantined into `.siftflow/quarantine/<batch_id>/` or preserved in `conflict` rather than deleted.
+- **Executor & ZIP Hardening (`core/executor.py`):** Pre-resolve `validate_watch_path()` on watched folders; `_build_verified_zip()` preserves empty directories, rejects symlinks, checks mid-zip source modification, and runs `testzip()`.
+- **Strict `allowed_targets` & Unified Ordering (`core/path_validator.py`, `core/storage.py`, `core/authorization.py`):** Empty `allowed_targets` rejects external absolute paths; rule execution order unified to `(priority, created_at, id)`.
+- **Multi-Format Packaging (`packaging/siftflow.iss`, `packaging/build_deb.sh`, `.github/workflows/release.yml`):** Added Inno Setup installer, `.deb`, `.tar.gz`, portable `.zip`, `.exe`, `.AppImage`, and `SHA256SUMS.txt` draft release workflow.
+
 ## [1.3.0-beta.4] - 2026-12-02
 
 ### Fixed
