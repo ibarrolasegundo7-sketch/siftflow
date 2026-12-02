@@ -2,12 +2,20 @@
 
 All notable changes to SiftFlow will be documented in this file.
 
-## [1.0.0] - 2026-12-02
+## [1.1.0] - 2026-12-02
 ### Added
-- **Core Rule Engine**: Match conditions (`extension`, `name_contains`, `name_regex`, `size_gt_kb`, `size_lt_kb`, `age_days_gt`, `content_contains`, `item_type`) with `ALL` (AND) and `ANY` (OR) modes.
-- **Safe Actions**: `move`, `copy`, `rename`, `archive_zip`, and reversible `trash` with template variables (`{year}`, `{month}`, `{day}`, `{stem}`, `{ext}`, `{name}`, `{parent}`).
-- **Collision Policies**: `rename_counter`, `skip`, and `overwrite`.
-- **Dry-Run Simulator & Rollback**: Preview every planned operation and revert any executed batch via SQLite history.
-- **Cross-Platform Folder Watcher**: Debounced polling daemon compatible with Linux and Windows.
-- **Web UI & CLI**: Local FastAPI dashboard (`siftflow ui`) and Rich CLI (`siftflow run`, `watch`, `undo`, `presets`, `export`, `import`).
-- **Built-in Presets**: 5 ready-to-use organization workflows.
+- **Safe Undo & Overwrite Backups:** Displaced files on `OVERWRITE` are backed up under `~/.siftflow/backups/<batch_id>/` and restored automatically during `undo_batch` in reverse order, refusing to clobber newly created source files.
+- **Write-Ahead Execution Journal & Crash Recovery:** `recover_interrupted_batches()` (`siftflow recover` & `/api/recovery`) detects `in_progress` batches after unexpected shutdowns and safely rolls them back.
+- **Watchdog Event-Driven Backend:** `FolderWatcher` uses `watchdog.observers.Observer` with cooldown debouncing and automatic polling fallback.
+- **Protected Local API:** Cryptographic `X-SiftFlow-Token` / Bearer auth (`~/.siftflow/api.token`) + Host header validation against DNS rebinding.
+- **Desktop App, System Tray & Autostart:** `siftflow-gui` (`desktop.py`) without a console window, `pystray` tray icon (`tray.py`), and Linux/Windows login autostart (`autostart.py`).
+- **Bilingual ES / EN:** Live language switcher in Web UI and `--lang es|en` in CLI.
+- **Executable Packaging & Release CI:** PyInstaller spec (`packaging/siftflow.spec`), Linux AppImage script (`packaging/build_appimage.sh`), and `.github/workflows/release.yml` for GitHub Releases.
+
+### Fixed
+- **Windows `WinError 32` in CI:** Wrapped all SQLite connections in a strict `try/finally: conn.close()` context manager with `PRAGMA journal_mode=DELETE`.
+- **Dry-Run Collision Parity:** Virtual filesystem tracking during `dry_run=True` now predicts exact `(1)`, `(2)` collision counters and chained actions identically to real execution.
+- **Anti-Loop Protection:** Skips identical source/destination paths and excludes rule target subtrees during recursive scans.
+
+## [1.0.0] - 2026-12-02
+- Initial release with core rule engine, FastAPI Web UI, Rich CLI, and 5 presets.

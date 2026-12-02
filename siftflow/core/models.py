@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Literal
+from typing import Literal
 from pydantic import BaseModel, Field
 
 
@@ -12,22 +12,22 @@ class MatchMode(str, Enum):
 
 
 class ConditionType(str, Enum):
-    EXTENSION = "extension"          # comma-separated e.g. "pdf,docx"
-    NAME_CONTAINS = "name_contains"  # substring (case-insensitive)
-    NAME_REGEX = "name_regex"        # regex pattern
-    SIZE_GT_KB = "size_gt_kb"        # file size > N KB
-    SIZE_LT_KB = "size_lt_kb"        # file size < N KB
-    AGE_DAYS_GT = "age_days_gt"      # modified more than N days ago
-    CONTENT_CONTAINS = "content_contains"  # text inside file
-    ITEM_TYPE = "item_type"          # "file" or "dir"
+    EXTENSION = "extension"
+    NAME_CONTAINS = "name_contains"
+    NAME_REGEX = "name_regex"
+    SIZE_GT_KB = "size_gt_kb"
+    SIZE_LT_KB = "size_lt_kb"
+    AGE_DAYS_GT = "age_days_gt"
+    CONTENT_CONTAINS = "content_contains"
+    ITEM_TYPE = "item_type"
 
 
 class ActionType(str, Enum):
-    MOVE = "move"                    # move to target folder (supports {year}, {month}, etc.)
-    COPY = "copy"                    # copy to target folder
-    RENAME = "rename"                # rename in place using template
-    ARCHIVE_ZIP = "archive_zip"      # compress into zip in target folder
-    TRASH = "trash"                  # move to SiftFlow safe trash (undoable)
+    MOVE = "move"
+    COPY = "copy"
+    RENAME = "rename"
+    ARCHIVE_ZIP = "archive_zip"
+    TRASH = "trash"
 
 
 class CollisionPolicy(str, Enum):
@@ -72,14 +72,18 @@ class WatchFolder(BaseModel):
 
 
 class PlannedOperation(BaseModel):
+    op_index: int = 0
     rule_id: str
     rule_name: str
     source_path: str
     destination_path: str
     action_type: ActionType
     size_bytes: int
-    status: Literal["planned", "executed", "skipped", "error", "reverted"] = "planned"
+    status: Literal["planned", "pending", "executed", "skipped", "error", "reverted"] = "planned"
     message: str = ""
+    backup_path: str | None = None
+    overwritten_existing: bool = False
+    source_sha256: str | None = None
 
 
 class ExecutionBatch(BaseModel):
@@ -87,6 +91,7 @@ class ExecutionBatch(BaseModel):
     timestamp: str
     dry_run: bool
     folder_id: str | None = None
+    state: Literal["simulated", "in_progress", "completed", "interrupted", "reverted"] = "completed"
     total_scanned: int = 0
     total_matched: int = 0
     total_executed: int = 0

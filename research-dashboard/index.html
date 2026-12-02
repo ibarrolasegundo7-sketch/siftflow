@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Panel Privado de Investigación — Software de Pago vs Open Source (2026)</title>
+  <style>
+    :root {
+      --bg: #0F1115; --surface: #171A21; --surface2: #1F242D; --border: #2A303C;
+      --text: #F1F5F9; --muted: #94A3B8; --amber: #F59E0B; --green: #10B981; --blue: #38BDF8;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.5; padding: 28px; }
+    .wrap { max-width: 1380px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+    h1 { font-size: 24px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 13px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button { cursor: pointer; border-radius: 8px; padding: 9px 15px; font-weight: 600; font-size: 13px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); }
+    .btn-primary { background: var(--amber); color: #0F1115; border-color: var(--amber); }
+    .btn-green { background: rgba(16,185,129,0.14); color: var(--green); border-color: rgba(16,185,129,0.35); }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 24px; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .kpi-l { font-size: 11px; text-transform: uppercase; color: var(--muted); }
+    .kpi-v { font-size: 26px; font-weight: 700; font-family: var(--mono); margin-top: 4px; color: var(--amber); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 24px; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+    .panel h2 { font-size: 16px; margin-bottom: 14px; }
+    .bar-row { display: grid; grid-template-columns: 180px 1fr 56px; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 12.5px; }
+    .bar-track { background: var(--bg); height: 10px; border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; background: var(--amber); border-radius: 99px; }
+    .bar-fill.green { background: var(--green); }
+    .filters { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+    input, select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 13px; width: 100%; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--surface2); color: var(--muted); font-size: 11px; text-transform: uppercase; position: sticky; top: 0; }
+    a { color: var(--blue); text-decoration: none; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-family: var(--mono); background: var(--surface2); border: 1px solid var(--border); }
+    .badge-win { background: rgba(16,185,129,0.15); color: var(--green); border-color: rgba(16,185,129,0.4); }
+    .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .status-box { background: var(--surface2); border: 1px solid var(--border); border-radius: 9px; padding: 14px; font-size: 13px; }
+    .status-box h3 { font-size: 14px; color: var(--amber); margin-bottom: 6px; }
+    ul { padding-left: 18px; color: var(--muted); }
+    @media (max-width: 900px) { .grid-2, .filters { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Panel Privado de Investigación Open Source (2026)</h1>
+      <div class="sub">28 programas de pago investigados · 12 categorías · Top 5 oportunidades · Proyecto desarrollado: SiftFlow v1.0.0</div>
+    </div>
+    <div class="actions">
+      <button class="btn-primary" onclick="exportCSV()">Exportar CSV</button>
+      <button class="btn-green" onclick="exportExcelHTML()">Exportar Excel (.xls)</button>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi"><div class="kpi-l">Programas Investigados</div><div class="kpi-v">28</div></div>
+    <div class="kpi"><div class="kpi-l">Categorías Cubiertas</div><div class="kpi-v">12</div></div>
+    <div class="kpi"><div class="kpi-l">Top 1 Seleccionado</div><div class="kpi-v" style="color:var(--green)">Hazel 6 → SiftFlow</div></div>
+    <div class="kpi"><div class="kpi-l">Pruebas Automatizadas</div><div class="kpi-v" style="color:var(--green)">5 / 5 OK</div></div>
+  </section>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h2>Top 5 Oportunidades (Puntuación / 70)</h2>
+      <div id="chart-top5"></div>
+    </div>
+    <div class="panel">
+      <h2>Distribución por Categoría (28 Programas)</h2>
+      <div id="chart-cats"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Proyecto Desarrollado: SiftFlow v1.0.0 — Estado y Control de Calidad</h2>
+    <div class="status-grid">
+      <div class="status-box">
+        <h3>Funcionalidades Implementadas</h3>
+        <ul>
+          <li>Motor de reglas (8 condiciones, ALL/ANY, regex, tamaño, edad, contenido).</li>
+          <li>5 acciones seguras (move, copy, rename, archive_zip, trash reversible).</li>
+          <li>Simulador Dry-Run y Rollback SQLite por lote (1 clic / CLI undo).</li>
+          <li>Web UI FastAPI + CLI Rich + 5 plantillas + Export/Import JSON.</li>
+        </ul>
+      </div>
+      <div class="status-box">
+        <h3>Funcionalidades Pendientes (v1.1 / v1.2)</h3>
+        <ul>
+          <li>Icono en bandeja del sistema e instaladores systemd / Task Scheduler.</li>
+          <li>Condiciones por metadatos EXIF de fotografías.</li>
+          <li>Lectura local de texto en PDFs (pypdf) para facturas escaneadas.</li>
+        </ul>
+      </div>
+      <div class="status-box">
+        <h3>Resultados Reales de Pruebas &amp; Futuros Proyectos</h3>
+        <ul>
+          <li><strong>Tests unittest + FastAPI TestClient:</strong> 5/5 PASSED (0.053s).</li>
+          <li><strong>CLI &amp; Server:</strong> <code>siftflow presets</code>, <code>run --dry-run</code>, <code>run</code> y <code>/api/health</code> verificados.</li>
+          <li><strong>Futuros proyectos OS:</strong> FolioRecall (Readwise), LibreDeck (Quizlet), DiffLens (Beyond Compare).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Base de Datos Completa de Programas Investigados</h2>
+    <div class="filters">
+      <input type="text" id="q" placeholder="Buscar por nombre, queja, alternativa open source..." oninput="renderTable()" />
+      <select id="catFilter" onchange="renderTable()"><option value="">Todas las categorías (12)</option></select>
+      <select id="diffFilter" onchange="renderTable()">
+        <option value="">Todas las dificultades</option>
+        <option value="Media">Media</option>
+        <option value="Media-Alta">Media-Alta</option>
+        <option value="Alta">Alta</option>
+        <option value="Muy Alta">Muy Alta</option>
+      </select>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Programa</th>
+            <th>Categoría</th>
+            <th>Precio (2026)</th>
+            <th>Quejas y Limitaciones</th>
+            <th>Alternativas OS y Deficiencias</th>
+            <th>Dificultad</th>
+            <th>Fuentes</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+const PROGRAMS = [{"name": "Notion", "category": "Productividad", "url": "https://www.notion.com/pricing", "price": "Free / Plus $10/mes anual ($12 mensual) / Business $20/mes anual", "features": "Documentos por bloques, wikis, bases de datos relacionales, Notion AI.", "popularity": "Muy alta (decenas de millones de usuarios y equipos).", "why_pay": "Colaboración en equipo, bases de datos flexibles e historial extendido.", "complaints": "Sin edición offline real; recorte de créditos AI en Oct 2026; lock-in propietario.", "os_alternatives": "AppFlowy, Outline, SiYuan, Anytype (source-available)", "os_deficiencies": "AppFlowy aún madura en bases de datos complejas; Outline requiere Docker/Postgres.", "difficulty": "Alta", "sources": "https://www.reddit.com/r/Notion/comments/1xaww1n/the_truth_behind_their_news_from_19_october_2026/ | https://hackceleration.com/labs/compare/todoist-vs-notion"}, {"name": "Todoist", "category": "Productividad", "url": "https://todoist.com/pricing", "price": "Free (5 proyectos) / Pro $5/mes anual ($7 mensual) / Business $8/user/mes", "features": "Captura rápida en lenguaje natural, subtareas, etiquetas, recordatorios, Ramble AI.", "popularity": "Muy alta en productividad personal y GTD.", "why_pay": "Más de 5 proyectos, recordatorios personalizados y vista calendario.", "complaints": "Subida de precios Dic 2025; límite de 5 proyectos en free; sin dependencias ni Gantt.", "os_alternatives": "Vikunja, Super Productivity, Tasks.org", "os_deficiencies": "Vikunja requiere self-hosting; Super Productivity orientado más a timeboxing dev.", "difficulty": "Media", "sources": "https://hackceleration.com/labs/compare/todoist-vs-notion | https://www.viralmarketinglab.com/blog/best-to-do-list-apps-in-2026-what-actually-gets-tasks-done-vs.-what-gets-abandoned"}, {"name": "Readwise", "category": "Productividad", "url": "https://readwise.io/pricing", "price": "Sin plan free; Reader/Highlights $7.99/mes anual / Full $9.99/mes anual", "features": "Sincronización de subrayados Kindle/Kobo/Web, Reader read-later, Daily Review.", "popularity": "Alta entre lectores intensivos, investigadores y usuarios de Obsidian/Notion.", "why_pay": "Importación automática de 40+ fuentes y flujo de lectura + repaso.", "complaints": "Sin tier gratuito permanente; $120-$156/año por gestionar subrayados propios.", "os_alternatives": "Karakeep, Wallabag, Linkwarden", "os_deficiencies": "Requieren Docker/servidor propio y carecen de integración pulida Kindle+Daily Review.", "difficulty": "Media", "sources": "https://readwise.io/pricing | https://www.reddit.com/r/readwise/comments/1r0xznv/what_would_a_readwise_replacement_need_to_get/"}, {"name": "Raycast Pro", "category": "Aplicaciones de escritorio", "url": "https://www.raycast.com/pricing", "price": "Free / Pro $8/mes anual ($10 mensual) / Pro+ $16/mes anual", "features": "Lanzador rápido, extensiones JS, portapapeles, gestión de ventanas, Raycast AI.", "popularity": "Muy alta entre desarrolladores macOS y Windows.", "why_pay": "Cloud Sync, historial ilimitado de portapapeles, temas y BYOK AI.", "complaints": "Obligan a pagar bundle de AI para obtener Cloud Sync; alto consumo RAM (~600MB en v2).", "os_alternatives": "Ulauncher, Albert, Flow Launcher, Vicinae", "os_deficiencies": "Fragmentados por SO (Flow solo Windows, Ulauncher/Albert solo Linux).", "difficulty": "Media-Alta", "sources": "https://manual.raycast.com/billing | https://www.reddit.com/r/raycastapp/comments/1wfxkny/goodbye_raycast/"}, {"name": "CleanMyMac", "category": "Aplicaciones de escritorio", "url": "https://macpaw.com/cleanmymac", "price": "Desde ~$39.95/año o ~$119.95 licencia 1 Mac", "features": "Limpieza de caché, desinstalador completo, monitor de salud y malware.", "popularity": "Alta en consumidores macOS.", "why_pay": "Interfaz sencilla en 1 clic para liberar espacio.", "complaints": "Subida de precios ~100% entre 2019 y 2025; empuje agresivo a suscripción; solo macOS.", "os_alternatives": "BleachBit, Pearcleaner, Stacer", "os_deficiencies": "BleachBit tiene UI anticuada; Pearcleaner solo macOS; Stacer desactualizado en Linux.", "difficulty": "Media", "sources": "https://www.reddit.com/r/MacOS/comments/1ikvi0a/cleanmymac_pricing_increased_from_2019_to_2025/"}, {"name": "Beyond Compare 5", "category": "Aplicaciones de escritorio", "url": "https://www.scootersoftware.com/shop/pricing", "price": "Standard $35/usuario / Pro $70/usuario (pago único por versión)", "features": "Diff y merge visual de carpetas, texto, CSV, hex, FTP/SFTP.", "popularity": "Muy alta en ingeniería de software y QA.", "why_pay": "Comparación rápida de directorios grandes y 3-way merge.", "complaints": "Pro cuesta $70 por 3-way merge; interfaz visual anticuada.", "os_alternatives": "Meld, KDiff3, WinMerge", "os_deficiencies": "WinMerge solo Windows; Meld carece de diff tabular CSV/JSON y perfiles sync avanzados.", "difficulty": "Media-Alta", "sources": "https://www.scootersoftware.com/shop/pricing"}, {"name": "Cursor", "category": "Desarrollo de software", "url": "https://cursor.com", "price": "Free / Plus $8/mes / Premium $30/mes / Super $100/mes", "features": "Editor de código con agentes IA, autocompletado Tab y edición multiarchivo.", "popularity": "Masiva en desarrolladores de software.", "why_pay": "Productividad en edición asistida por contexto completo del repo.", "complaints": "Cobros sorpresa de overage; opacidad de tokens; lock-in de editor propietario.", "os_alternatives": "Cline, Aider, OpenCode, Zed", "os_deficiencies": "Requieren configurar API key BYOK y gestionar costos de tokens manualmente.", "difficulty": "Muy Alta", "sources": "https://www.dreamlaunch.studio/blog/cursor-alternatives | https://www.totalum.app/blog/cursor-alternative-2026"}, {"name": "Postman", "category": "Desarrollo de software", "url": "https://www.postman.com/pricing/", "price": "Free / Basic $14/user/mes / Professional $29/user/mes", "features": "Cliente HTTP/REST/GraphQL, colecciones compartidas, mocks, tests.", "popularity": "Estándar de facto en APIs (decenas de millones de devs).", "why_pay": "Sincronización de colecciones en equipo y documentación.", "complaints": "Login obligatorio en la nube; lento y pesado (Electron); difícil versionado Git.", "os_alternatives": "Bruno, Hoppscotch, Insomnia", "os_deficiencies": "Alternativas ya muy maduras (Bruno local-first, Hoppscotch web).", "difficulty": "Media-Alta", "sources": "https://www.learn-dev-tools.blog/best-postman-alternatives-developers/ | https://www.reddit.com/r/devsarg/comments/1rsc0cr/hoppscotch_c%C3%B3mo_alternativa_a_postman/"}, {"name": "Linear", "category": "Desarrollo de software", "url": "https://linear.app/pricing", "price": "Free / Basic $10/user/mes anual / Business $16/user/mes anual", "features": "Issue tracking ultrarrápido, ciclos/sprints, roadmaps, integración Git.", "popularity": "Muy alta en startups y equipos de ingeniería.", "why_pay": "Velocidad de UI, atajos de teclado y flujos sin fricción.", "complaints": "Caro por asiento para equipos crecientes; reportes limitados frente a Jira.", "os_alternatives": "Plane, Vikunja, GitLab Issues", "os_deficiencies": "Plane es más pesado de autoalojar; menor pulido en atajos de teclado.", "difficulty": "Alta", "sources": "https://www.reddit.com/r/ProductManagement/comments/1neyq6j/been_using_linear_for_6_months_vs_jira_heres_my/ | https://www.willingnesstopay.com/podcast/pricing-page-unpacked---linear-linears-ai-at-cost-and-the-ceiling-on-seat-pricing"}, {"name": "ChatGPT Plus", "category": "Inteligencia artificial", "url": "https://openai.com/chatgpt/pricing/", "price": "$20/mes", "features": "Acceso prioritario a modelos frontera, voz, análisis de archivos, tareas.", "popularity": "Masiva a nivel global.", "why_pay": "Modelos avanzados sin configurar infraestructura.", "complaints": "Límites de uso, cambios forzados de modelos, privacidad cloud, fallos en tareas.", "os_alternatives": "Open WebUI + Ollama, LibreChat, Jan", "os_deficiencies": "Requieren GPU local potente para igualar modelos frontera.", "difficulty": "Muy Alta", "sources": "https://www.reddit.com/r/ChatGPTcomplaints/comments/1y61rw8/five_complaints_zero_solutions_my_chatgpt_plus/"}, {"name": "ElevenLabs", "category": "Inteligencia artificial", "url": "https://elevenlabs.io/pricing", "price": "Free (10k créd.) / Starter $5/mes / Creator $18.33-$22/mes / Pro $82.50-$99/mes", "features": "Síntesis de voz ultrarrealista (TTS), clonación de voz, doblaje.", "popularity": "Líder en creadores de YouTube, podcasts y videojuegos.", "why_pay": "Naturalidad vocal superior para narración.", "complaints": "Costo insostenible para videos largos (8-10 min); créditos no acumulables.", "os_alternatives": "Piper TTS, Coqui XTTS-v2, Kokoro-82M, Fish Speech", "os_deficiencies": "Configuración técnica en Python/GPU; sin editor visual sencillo multi-pista.", "difficulty": "Alta", "sources": "https://elevenlabs.io/es/pricing | https://www.reddit.com/r/LocalLLaMA/comments/1q2sfwx/elevenlabs_is_killing_my_budget_what_are_the_best/"}, {"name": "Grammarly Pro", "category": "Inteligencia artificial", "url": "https://www.grammarly.com/plans", "price": "Free / Pro $12/mes anual ($144/año) o $30/mes mensual", "features": "Corrección gramatical, tono, claridad y reescritura en navegador/apps.", "popularity": "Muy alta en estudiantes y profesionales angloparlantes.", "why_pay": "Sugerencias de estilo contextuales en cualquier campo de texto.", "complaints": "$30/mes mensual excesivo; envía todo lo escrito a la nube; falsos positivos IA.", "os_alternatives": "Harper (Rust offline), LanguageTool, Vale", "os_deficiencies": "LanguageTool limita reglas avanzadas a Pro; Harper aún cubre principalmente inglés.", "difficulty": "Alta", "sources": "https://support.grammarly.com/hc/en-us/articles/115000090011-How-much-does-Grammarly-Pro-cost | https://www.reddit.com/r/productivity/comments/1ntwidn/looking_for_a_grammarly_alternative/"}, {"name": "Canva Pro", "category": "Diseño gráfico", "url": "https://www.canva.com/pricing/", "price": "Free / Pro ~$15/mes (~$120/año) / Teams ~$10+/user/mes", "features": "Diseño rápido con plantillas, redes sociales, presentaciones, borrado de fondo.", "popularity": "Masiva en marketing, pymes y educación.", "why_pay": "Biblioteca de plantillas y redimensionado mágico.", "complaints": "Subidas constantes de precio; bloqueo de recursos básicos; dependencia cloud.", "os_alternatives": "Penpot, Inkscape, GIMP", "os_deficiencies": "Penpot es para UI/UX; Inkscape/GIMP tienen curva de aprendizaje alta sin plantillas.", "difficulty": "Muy Alta", "sources": "https://orshot.com/blog/free-canva-alternatives | https://popjam.io/blog/canva-alternatives"}, {"name": "Figma Professional", "category": "Diseño gráfico", "url": "https://www.figma.com/pricing/", "price": "Free (3 archivos) / Professional $16/user/mes mensual", "features": "Diseño UI/UX colaborativo en tiempo real, prototipado, design systems.", "popularity": "Estándar de la industria UI/UX.", "why_pay": "Librerías compartidas y archivos ilimitados de equipo.", "complaints": "Costo por asiento elevado para colaboradores ocasionales; formato .fig cerrado.", "os_alternatives": "Penpot, Quant-UX", "os_deficiencies": "Menor ecosistema de plugins frente a Figma.", "difficulty": "Muy Alta", "sources": "https://popjam.io/blog/canva-alternatives"}, {"name": "Adobe Premiere Pro", "category": "Edición de imágenes y videos", "url": "https://www.adobe.com/products/premiere.html", "price": "Single App $22.99/mes (anual) o $34.49/mes mensual / All Apps $59.99+/mes", "features": "Edición de video no lineal profesional, Frame.io, transcripción IA.", "popularity": "Estándar en cine, TV y creadores.", "why_pay": "Ecosistema Creative Cloud y compatibilidad profesional.", "complaints": "Suscripción perpetua cara; penalización por cancelación; estabilidad.", "os_alternatives": "Kdenlive, Shotcut, Olive", "os_deficiencies": "Menor aceleración GPU y efectos avanzados que suites comerciales.", "difficulty": "Muy Alta", "sources": "https://saascompare.thinkstratum.com/tool/adobe-premiere-pro | https://loopdesk.ai/blog/capcut-vs-premiere-pro"}, {"name": "CapCut Pro", "category": "Edición de imágenes y videos", "url": "https://www.capcut.com", "price": "Free limitado / Pro $19.99/mes ($179.99/año)", "features": "Edición ágil para redes, subtítulos automáticos, efectos y plantillas.", "popularity": "Masiva en creadores de TikTok, Reels y YouTube.", "why_pay": "Subtítulos automáticos y efectos rápidos sin curva de aprendizaje.", "complaints": "'Bait and switch' moviendo funciones free a Pro; términos invasivos sobre contenido.", "os_alternatives": "Kdenlive, Shotcut, LosslessCut", "os_deficiencies": "Carecen de plantillas virales y flujo rápido de subtítulos estilizados.", "difficulty": "Muy Alta", "sources": "https://www.capcut.com/resource/capcut-standard-vs-pro | https://www.reddit.com/r/NewTubers/comments/1w2keou/warning_to_new_creators_capcut_is_now_getting/"}, {"name": "Zapier", "category": "Automatización", "url": "https://zapier.com/pricing", "price": "Free (100 tasks) / Professional desde $19.99/mes (750 tasks)", "features": "Conexión no-code entre 9,000+ aplicaciones web mediante triggers y acciones.", "popularity": "Líder histórico en automatización SaaS.", "why_pay": "Integraciones listas sin escribir código ni mantener servidores.", "complaints": "Facturación por tarea que explota con flujos multi-paso o agentes IA.", "os_alternatives": "Activepieces (MIT), n8n (fair-code), Windmill", "os_deficiencies": "Requieren VPS/Docker propio y menor catálogo que 9,000 conectores.", "difficulty": "Muy Alta", "sources": "https://composio.dev/content/zapier-alternatives"}, {"name": "Make.com", "category": "Automatización", "url": "https://www.make.com/pricing", "price": "Free (1k créd.) / Core ~$9-$10.59/mes / Pro ~$16-$18.82/mes / Teams $38/mes", "features": "Constructor visual de flujos con enrutadores, filtros y 3,500+ apps.", "popularity": "Muy alta en agencias y operaciones no-code.", "why_pay": "Lógica condicional visual más barata que Zapier.", "complaints": "Consumo rápido de créditos en bucles; intervalo mínimo de 15 min en free.", "os_alternatives": "Activepieces, n8n, Node-RED", "os_deficiencies": "Curva técnica mayor en self-hosting.", "difficulty": "Muy Alta", "sources": "https://www.make.com/pricing | https://www.reddit.com/r/MktgSupermarket/comments/1rcfs5c/compiled_a_list_of_15_openclaw_alternatives_for/"}, {"name": "Hazel 6", "category": "Automatización", "url": "https://www.noodlesoft.com/kb/hazel-6-faq/", "price": "$42 licencia individual / $65 Family Pack / $20 upgrade", "features": "Vigilancia de carpetas por reglas (extensión, regex, fecha, contenido), renombrado y archivado.", "popularity": "Culto en productividad macOS (miles de usuarios fieles).", "why_pay": "Mantiene Descargas, Escritorio y Facturas ordenados automáticamente.", "complaints": "Exclusivo de macOS (cero soporte Linux/Windows); cobro por versiones mayores.", "os_alternatives": "organize (CLI YAML), DropIt (Windows legacy), Watchman", "os_deficiencies": "organize es solo CLI/YAML; DropIt está abandonado; no existe alternativa visual multiplataforma con dry-run y rollback.", "difficulty": "Media", "sources": "https://store.noodlesoft.com/ | https://www.noodlesoft.com/kb/hazel-6-faq/"}, {"name": "Dropbox Plus", "category": "Gestión de archivos", "url": "https://www.dropbox.com/plans", "price": "Basic Free (2 GB) / Plus 2TB $9.99/mes anual ($11.99 mensual)", "features": "Sincronización de archivos, historial de versiones (30 días), enlaces compartidos.", "popularity": "Muy alta en uso personal y pymes.", "why_pay": "Sincronización delta confiable entre dispositivos.", "complaints": "Solo 2 GB gratis en 2026; límite de 3 dispositivos en free; sin cifrado E2E.", "os_alternatives": "Nextcloud, Syncthing, Seafile, OpenCloud", "os_deficiencies": "Nextcloud puede ser pesado; Syncthing es P2P sin visor web integrado.", "difficulty": "Alta", "sources": "https://blog.internxt.com/dropbox-pricing/ | https://www.reddit.com/r/BuyFromEU/comments/1tuu517/13_european_cloud_storage_providers_compared_for/"}, {"name": "Quizlet Plus", "category": "Herramientas para estudiantes", "url": "https://quizlet.com/upgrade", "price": "Plus $7.99/mes ($35.99/año) / Plus Unlimited $9.99/mes ($44.99/año)", "features": "Flashcards, modo Learn, exámenes de práctica, soluciones de libros.", "popularity": "Masiva en estudiantes de secundaria y universidad.", "why_pay": "Mazos compartidos y modos interactivos de estudio.", "complaints": "Bloqueó modos básicos tras paywall; anuncios intrusivos; renovación automática.", "os_alternatives": "Anki (AGPL-3.0), Logseq", "os_deficiencies": "Anki tiene interfaz fechada y curva de aprendizaje empinada (además AnkiMobile iOS cuesta $24.99).", "difficulty": "Media", "sources": "https://www.mindomax.com/quizlet-vs-anki | https://brighterly.com/blog/quizlet-cost/"}, {"name": "RemNote Pro", "category": "Herramientas para estudiantes", "url": "https://www.remnote.com/pricing", "price": "Free (límite 3 PDFs) / Pro $8/mes anual ($10 mensual)", "features": "Notas jerárquicas + flashcards de repaso espaciado integradas + anotación PDF.", "popularity": "Alta en estudiantes de medicina e ingeniería.", "why_pay": "Anotación ilimitada de PDFs, image occlusion y créditos IA.", "complaints": "Límite de solo 3 PDFs y 5 image occlusions en plan gratuito.", "os_alternatives": "Logseq, Anki + Markdown", "os_deficiencies": "Logseq no tiene flujo nativo tan pulido de image occlusion en PDFs.", "difficulty": "Alta", "sources": "https://pocketnote.app/blog/remnote-alternatives"}, {"name": "Aseprite", "category": "Herramientas para desarrolladores de videojuegos", "url": "https://www.aseprite.org", "price": "$19.99 pago único (EULA source-available)", "features": "Editor de pixel art, capas, línea de tiempo de animación, onion skin, sprite sheets.", "popularity": "Estándar en desarrolladores indie de videojuegos 2D.", "why_pay": "Flujo imbatible de animación cuadro a cuadro y exportación a motores.", "complaints": "No es open source OSI real (prohíbe redistribuir binarios compilados).", "os_alternatives": "Pixelorama (MIT), LibreSprite (GPLv2)", "os_deficiencies": "LibreSprite deriva de versión 2016; Pixelorama es excelente pero más reciente.", "difficulty": "Alta", "sources": "https://www.gamegeniuslab.com/best-pixel-art-software/ | https://www.reddit.com/r/aseprite/comments/1uqvbr0/yikes_what_happened_recently_was_saving_for_the/"}, {"name": "Spine 2D", "category": "Herramientas para desarrolladores de videojuegos", "url": "https://esotericsoftware.com/spine-purchase", "price": "Essential $69-$99 / Pro $379-$449 / Enterprise $2,499+/año", "features": "Animación esqueletal 2D con mallas, deformación por pesos e Inverse Kinematics (IK).", "popularity": "Estándar profesional en estudios 2D.", "why_pay": "Runtimes optimizados para Unity, Godot, Unreal y deformación de mallas.", "complaints": "Essential no trae mallas ni IK; Pro cuesta ~$379-$449; Enterprise obligatorio si ingresos >= $500k.", "os_alternatives": "Godot Skeleton2D, Synfig Studio", "os_deficiencies": "Godot Skeleton2D está atado al motor Godot; Synfig orientado a video, no runtimes de juegos.", "difficulty": "Muy Alta", "sources": "https://digiclawstudio.com/blog/spine-essential-vs-pro/ | https://esotericsoftware.com/forum/d/28201-is-spine-2d-essential-worth-it"}, {"name": "Airtable", "category": "Gestión empresarial", "url": "https://www.airtable.com/pricing", "price": "Free (1k registros) / Team $20/seat/mes / Business $45/seat/mes", "features": "Bases de datos relacionales visuales, vistas Kanban/Gantt/Calendar, automatizaciones.", "popularity": "Muy alta en operaciones, marketing y pymes.", "why_pay": "Más de 1,000 registros por base e interfaces no-code.", "complaints": "Precio altísimo por asiento ($20-$45/mes); límites estrictos en plan free.", "os_alternatives": "Baserow, NocoDB, Grist, Teable", "os_deficiencies": "Menor riqueza de plantillas e integraciones nativas que Airtable.", "difficulty": "Muy Alta", "sources": "https://codegen.com/alternatives/monday/ | https://www.reddit.com/r/lowcode/comments/1xbigek/airtable_alternatives_in_2026_which_one_fits/"}, {"name": "Monday.com", "category": "Gestión empresarial", "url": "https://monday.com/pricing", "price": "Free (2 seats) / Basic $9/seat/mes (mín 3) / Standard $12/seat / Pro $19/seat", "features": "Tableros de gestión de proyectos, Gantt, carga de trabajo, automatizaciones.", "popularity": "Masiva en pymes y equipos no técnicos.", "why_pay": "Tableros visuales personalizables para seguimiento de proyectos.", "complaints": "Mínimo obligatorio de 3 asientos y compra por bloques (4 usuarios pagan por 5); Gantt bloqueado en Basic.", "os_alternatives": "Plane, Taiga, Vikunja", "os_deficiencies": "Menor flexibilidad de columnas personalizadas y automatizaciones sin código.", "difficulty": "Muy Alta", "sources": "https://monday.com/pricing | https://www.usecarly.com/blog/monday-pricing/"}, {"name": "ngrok", "category": "Servicios web", "url": "https://ngrok.com/pricing", "price": "Free (3 endpoints, 1GB) / Hobbyist $10/mes ($8 anual) / Pay-as-you-go $20/mes + uso", "features": "Túneles seguros hacia localhost, inspección de webhooks HTTP/S, dominios propios.", "popularity": "Muy alta entre desarrolladores web y de webhooks.", "why_pay": "Exponer puertos locales con HTTPS instantáneo sin configurar firewalls.", "complaints": "Página intersticial molesta en free; cobro por hora activa ($0.02/hr) y transferencia.", "os_alternatives": "frp, bore, rathole", "os_deficiencies": "Requieren servidor VPS propio con IP pública para actuar de relay.", "difficulty": "Media-Alta", "sources": "https://ngrok.com/pricing | https://pinggy.io/es/blog/mejores-alternativas-a-ngrok/"}, {"name": "1Password", "category": "Servicios web", "url": "https://1password.com/pricing/personal", "price": "Sin plan free / Individual $2.99/mes anual / Families $4.49/mes / Business $8.99/user", "features": "Gestor de contraseñas E2E, passkeys, SSH agent, Travel Mode, bóvedas compartidas.", "popularity": "Muy alta en individuos y empresas tech.", "why_pay": "UX muy pulida en todos los sistemas y herramientas CLI/SSH.", "complaints": "Sin plan gratuito permanente; código cerrado; suscripción perpetua.", "os_alternatives": "Bitwarden / Vaultwarden, KeePassXC", "os_deficiencies": "KeePassXC requiere sincronización manual (Dropbox/Syncthing); UI menos pulida.", "difficulty": "Alta", "sources": "https://1password.com/pricing/personal | https://www.usecarly.com/blog/1password-pricing/"}];
+const TOP5 = [{"rank": 1, "name": "Hazel 6", "alternative_name": "SiftFlow (Desarrollado)", "demand": 9, "utility": 9, "feasibility": 10, "growth": 9, "originality": 9, "maintenance": 9, "alt_gap": 9, "selected": true, "rationale": "Exclusivo de macOS ($42). Ninguna alternativa open source ofrece interfaz visual multiplataforma (Linux/Windows) con simulador Dry-Run y rollback SQLite en 1 clic."}, {"rank": 2, "name": "Readwise", "alternative_name": "FolioRecall (Propuesta futura)", "demand": 8, "utility": 8, "feasibility": 9, "growth": 8, "originality": 8, "maintenance": 8, "alt_gap": 7, "selected": false, "rationale": "Suscripción cara ($9.99/mes) sin plan gratuito; las alternativas OS actuales exigen Docker pesado."}, {"rank": 3, "name": "Quizlet Plus", "alternative_name": "LibreDeck (Propuesta futura)", "demand": 9, "utility": 8, "feasibility": 9, "growth": 7, "originality": 6, "maintenance": 8, "alt_gap": 5, "selected": false, "rationale": "Gran demanda estudiantil por paywalls agresivos, aunque Anki ya domina el nicho open source."}, {"rank": 4, "name": "Beyond Compare 5", "alternative_name": "DiffLens (Propuesta futura)", "demand": 7, "utility": 8, "feasibility": 8, "growth": 7, "originality": 7, "maintenance": 8, "alt_gap": 6, "selected": false, "rationale": "Útil para diff tabular CSV/JSON/directorios, aunque Meld y WinMerge cubren parte del mercado."}, {"rank": 5, "name": "ngrok", "alternative_name": "RelayGate (Propuesta futura)", "demand": 8, "utility": 8, "feasibility": 6, "growth": 7, "originality": 6, "maintenance": 6, "alt_gap": 6, "selected": false, "rationale": "Requiere infraestructura de servidor relay público para igualar experiencia zero-config."}];
+
+function initCharts() {
+  const topWrap = document.getElementById("chart-top5");
+  topWrap.innerHTML = TOP5.map(t => {
+    const total = t.demand + t.utility + t.feasibility + t.growth + t.originality + t.maintenance + t.alt_gap;
+    const pct = Math.round((total / 70) * 100);
+    return `<div class="bar-row">
+      <span><strong>#${t.rank} ${t.name}</strong></span>
+      <div class="bar-track"><div class="bar-fill ${t.selected ? 'green' : ''}" style="width:${pct}%"></div></div>
+      <span style="font-family:var(--mono)">${total}/70</span>
+    </div>`;
+  }).join("");
+
+  const counts = {};
+  PROGRAMS.forEach(p => counts[p.category] = (counts[p.category] || 0) + 1);
+  const catWrap = document.getElementById("chart-cats");
+  const maxC = Math.max(...Object.values(counts));
+  catWrap.innerHTML = Object.entries(counts).map(([cat, n]) => `
+    <div class="bar-row">
+      <span>${cat}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.round((n/maxC)*100)}%"></div></div>
+      <span style="font-family:var(--mono)">${n}</span>
+    </div>
+  `).join("");
+
+  const sel = document.getElementById("catFilter");
+  Object.keys(counts).sort().forEach(c => {
+    const opt = document.createElement("option");
+    opt.value = c; opt.textContent = `${c} (${counts[c]})`;
+    sel.appendChild(opt);
+  });
+}
+
+function getFiltered() {
+  const q = document.getElementById("q").value.toLowerCase();
+  const cat = document.getElementById("catFilter").value;
+  const diff = document.getElementById("diffFilter").value;
+  return PROGRAMS.filter(p => {
+    if (cat && p.category !== cat) return false;
+    if (diff && p.difficulty !== diff) return false;
+    if (q) {
+      const hay = `${p.name} ${p.category} ${p.complaints} ${p.os_alternatives} ${p.features}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderTable() {
+  const rows = getFiltered();
+  document.getElementById("tbody").innerHTML = rows.map(p => {
+    const links = p.sources.split(" | ").map((u, i) => `<a href="${u}" target="_blank">Fuente ${i+1}</a>`).join("<br>");
+    return `<tr>
+      <td><strong><a href="${p.url}" target="_blank">${p.name}</a></strong>${p.name === 'Hazel 6' ? '<br><span class="badge badge-win">ELEGIDO → SiftFlow</span>' : ''}</td>
+      <td><span class="badge">${p.category}</span></td>
+      <td>${p.price}</td>
+      <td>${p.complaints}</td>
+      <td><strong>${p.os_alternatives}</strong><br><span style="color:var(--muted)">${p.os_deficiencies}</span></td>
+      <td><span class="badge">${p.difficulty}</span></td>
+      <td>${links}</td>
+    </tr>`;
+  }).join("");
+}
+
+function exportCSV() {
+  const headers = ["Nombre","Categoria","URL","Precio","Funcionalidades","Popularidad","Motivos_Pago","Quejas","Alternativas_OS","Deficiencias_OS","Dificultad","Fuentes"];
+  const rows = getFiltered().map(p => [p.name,p.category,p.url,p.price,p.features,p.popularity,p.why_pay,p.complaints,p.os_alternatives,p.os_deficiencies,p.difficulty,p.sources]);
+  const csv = "\uFEFF" + [headers, ...rows].map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+  a.download = "investigacion-software-2026.csv";
+  a.click();
+}
+
+function exportExcelHTML() {
+  const rows = getFiltered().map(p => `<tr><td>${p.name}</td><td>${p.category}</td><td>${p.url}</td><td>${p.price}</td><td>${p.complaints}</td><td>${p.os_alternatives}</td><td>${p.difficulty}</td></tr>`).join("");
+  const html = `<html><head><meta charset="UTF-8"></head><body><table border="1"><tr><th>Programa</th><th>Categoria</th><th>URL</th><th>Precio</th><th>Quejas</th><th>Alternativas OS</th><th>Dificultad</th></tr>${rows}</table></body></html>`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([html], { type: "application/vnd.ms-excel" }));
+  a.download = "investigacion-software-2026.xls";
+  a.click();
+}
+
+initCharts();
+renderTable();
+</script>
+</body>
+</html>

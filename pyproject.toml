@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "siftflow"
-version = "1.0.0"
-description = "Local-first, cross-platform visual file & folder automation engine with dry-run simulation and rollback."
+version = "1.1.0"
+description = "Local-first, cross-platform visual file & folder automation engine with dry-run simulation, crash recovery, and rollback."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
@@ -30,10 +30,25 @@ dependencies = [
     "uvicorn>=0.23.0",
     "pydantic>=1.10.0",
     "rich>=13.0.0",
+    "Pillow>=10.0.0",
+    "watchdog>=4.0.0",
+]
+
+[project.optional-dependencies]
+desktop = [
+    "pystray>=0.19.5",
+    "pywebview>=5.0",
+]
+dev = [
+    "httpx>=0.24.0",
+    "pytest>=7.4.0",
 ]
 
 [project.scripts]
 siftflow = "siftflow.cli:main"
+
+[project.gui-scripts]
+siftflow-gui = "siftflow.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

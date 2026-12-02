@@ -3,14 +3,19 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .models import ExecutionBatch, PlannedOperation, Rule, WatchFolder
 
 
 def get_default_data_dir() -> Path:
     return Path.home() / ".siftflow"
+
+
+def _to_dict(model: Any) -> dict[str, Any]:
+    return model.model_dump() if hasattr(model, "model_dump") else model.dict()
 
 
 class Storage:
@@ -24,15 +29,25 @@ class Storage:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Open a SQLite connection and ALWAYS close it on exit (prevents WinError 32 on Windows)."""
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.executescript(
                 """
+                PRAGMA journal_mode=DELETE;
                 CREATE TABLE IF NOT EXISTS folders (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -59,6 +74,7 @@ class Storage:
                     timestamp TEXT NOT NULL,
                     dry_run INTEGER NOT NULL,
                     folder_id TEXT,
+                    state TEXT NOT NULL DEFAULT 'completed',
                     total_scanned INTEGER NOT NULL,
                     total_matched INTEGER NOT NULL,
                     total_executed INTEGER NOT NULL,
@@ -68,6 +84,10 @@ class Storage:
                 );
                 """
             )
+            # Safe migration for existing v1.0 DBs lacking 'state' column
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(batches)").fetchall()}
+            if "state" not in cols:
+                conn.execute("ALTER TABLE batches ADD COLUMN state TEXT NOT NULL DEFAULT 'completed'")
 
     # --- Folders ---
     def list_folders(self) -> list[WatchFolder]:
@@ -116,7 +136,7 @@ class Storage:
                 (
                     folder.id,
                     folder.name,
-                    str(Path(folder.path).expanduser()),
+                    str(Path(folder.path).expanduser().resolve()),
                     int(folder.recursive),
                     int(folder.enabled),
                     folder.created_at,
@@ -181,8 +201,8 @@ class Storage:
     def upsert_rule(self, rule: Rule) -> Rule:
         if not rule.id:
             rule.id = f"rul_{uuid.uuid4().hex[:8]}"
-        conds = json.dumps([c.dict() for c in rule.conditions])
-        acts = json.dumps([a.dict() for a in rule.actions])
+        conds = json.dumps([_to_dict(c) for c in rule.conditions])
+        acts = json.dumps([_to_dict(a) for a in rule.actions])
         with self._connect() as conn:
             conn.execute(
                 """
@@ -220,21 +240,22 @@ class Storage:
             cur = conn.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
         return cur.rowcount > 0
 
-    # --- Batches & History ---
+    # --- Batches, Journal & History ---
     def save_batch(self, batch: ExecutionBatch) -> None:
-        ops_json = json.dumps([op.dict() for op in batch.operations])
+        ops_json = json.dumps([_to_dict(op) for op in batch.operations])
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO batches
-                (batch_id, timestamp, dry_run, folder_id, total_scanned, total_matched, total_executed, total_errors, reverted, operations_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (batch_id, timestamp, dry_run, folder_id, state, total_scanned, total_matched, total_executed, total_errors, reverted, operations_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     batch.batch_id,
                     batch.timestamp,
                     int(batch.dry_run),
                     batch.folder_id,
+                    batch.state,
                     batch.total_scanned,
                     batch.total_matched,
                     batch.total_executed,
@@ -255,6 +276,29 @@ class Storage:
                 timestamp=r["timestamp"],
                 dry_run=bool(r["dry_run"]),
                 folder_id=r["folder_id"],
+                state=r["state"] if "state" in r.keys() else "completed",
+                total_scanned=r["total_scanned"],
+                total_matched=r["total_matched"],
+                total_executed=r["total_executed"],
+                total_errors=r["total_errors"],
+                reverted=bool(r["reverted"]),
+                operations=[PlannedOperation(**o) for o in json.loads(r["operations_json"])],
+            )
+            for r in rows
+        ]
+
+    def list_interrupted_batches(self) -> list[ExecutionBatch]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM batches WHERE state IN ('in_progress', 'interrupted') ORDER BY timestamp DESC"
+            ).fetchall()
+        return [
+            ExecutionBatch(
+                batch_id=r["batch_id"],
+                timestamp=r["timestamp"],
+                dry_run=bool(r["dry_run"]),
+                folder_id=r["folder_id"],
+                state=r["state"],
                 total_scanned=r["total_scanned"],
                 total_matched=r["total_matched"],
                 total_executed=r["total_executed"],
@@ -275,6 +319,7 @@ class Storage:
             timestamp=r["timestamp"],
             dry_run=bool(r["dry_run"]),
             folder_id=r["folder_id"],
+            state=r["state"] if "state" in r.keys() else "completed",
             total_scanned=r["total_scanned"],
             total_matched=r["total_matched"],
             total_executed=r["total_executed"],
@@ -285,9 +330,9 @@ class Storage:
 
     def export_config(self) -> dict[str, Any]:
         return {
-            "version": "1.0.0",
-            "folders": [f.dict() for f in self.list_folders()],
-            "rules": [r.dict() for r in self.list_rules()],
+            "version": "1.1.0",
+            "folders": [_to_dict(f) for f in self.list_folders()],
+            "rules": [_to_dict(r) for r in self.list_rules()],
         }
 
     def import_config(self, payload: dict[str, Any]) -> dict[str, int]:
