@@ -298,7 +298,7 @@ run_rules(st, folder_id={folder.id!r}, dry_run=False, stability_seconds=0.0, tra
     def test_phase5_watcher_error_isolation_and_deleted_folder(self):
         missing_dir = self.base / "DeletedDir"
         f_ok = self.storage.upsert_folder(WatchFolder(name="OK", path=str(self.watch_dir)))
-        f_gone = self.storage.upsert_folder(WatchFolder(name="Gone", path=str(missing_dir)))
+        self.storage.upsert_folder(WatchFolder(name="Gone", path=str(missing_dir)))
         # Destructive rule on f_ok without allow_destructive -> records error in recent_errors without crashing watcher!
         self.storage.upsert_rule(
             Rule(

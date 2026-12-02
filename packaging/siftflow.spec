@@ -1,5 +1,4 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_data_files
 
 a = Analysis(
     ["entry_gui.py"],
@@ -10,7 +9,12 @@ a = Analysis(
         "uvicorn.logging",
         "uvicorn.loops.auto",
         "uvicorn.protocols.http.auto",
+        "uvicorn.protocols.websockets.auto",
+        "uvicorn.lifespan.on",
         "siftflow.desktop",
+        "pystray",
+        "PIL.Image",
+        "watchdog.observers",
     ],
     hookspath=[],
     hooksconfig={},

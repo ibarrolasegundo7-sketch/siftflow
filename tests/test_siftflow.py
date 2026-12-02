@@ -1018,7 +1018,7 @@ class TestSiftFlowAuditV12(unittest.TestCase):
             return res
 
         with patch("siftflow.core.backups.atomic_copy_exclusive", side_effect=tamper_src):
-            batch = run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, allow_destructive=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
+            run_rules(self.storage, folder_id=folder.id, dry_run=False, stability_seconds=0.0, allow_destructive=True, trash_dir=self.trash_dir, backups_dir=self.backups_dir)
 
         # Destination was NOT overwritten with tampered file; original dest remains!
         self.assertTrue(existing.exists())
