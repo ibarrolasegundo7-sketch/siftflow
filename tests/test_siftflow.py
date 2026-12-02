@@ -866,13 +866,13 @@ class TestSiftFlowAuditV12(unittest.TestCase):
         }), encoding="utf-8")
         r_fail = subprocess.run(
             [sys.executable, "-m", "siftflow.cli", "--db", str(self.db_path), "import", str(cfg)],
-            cwd="/working_dir/c_a1cf71a6745359f3/siftflow",
+            cwd=str(Path(__file__).resolve().parent.parent),
             capture_output=True, text=True
         )
         self.assertNotEqual(r_fail.returncode, 0)
         r_ok = subprocess.run(
             [sys.executable, "-m", "siftflow.cli", "--db", str(self.db_path), "import", str(cfg), "--yes"],
-            cwd="/working_dir/c_a1cf71a6745359f3/siftflow",
+            cwd=str(Path(__file__).resolve().parent.parent),
             capture_output=True, text=True
         )
         self.assertEqual(r_ok.returncode, 0)
