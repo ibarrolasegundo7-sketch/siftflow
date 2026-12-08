@@ -25,6 +25,16 @@
 
 *Captura incluida en el repositorio; puede diferir de la interfaz de la versión actual.*
 
+## Primera simulación
+
+Después de la [instalación](#instalación), iniciá el panel con `siftflow ui` y abrí [localhost](http://127.0.0.1:8765).
+
+1. En **Reglas y carpetas**, agregá una carpeta de prueba con una copia de un PDF.
+2. En **Plantillas**, elegí esa carpeta y una plantilla compatible con el archivo, o creá una regla para la extensión `pdf`.
+3. Pulsá **Simular**. En el simulador, revisá el origen y el destino de cada operación antes de ejecutar las reglas.
+
+Si la lista queda vacía, verificá que la regla esté activa y asociada a la carpeta correcta. Para archivos en subcarpetas, comprobá que la vigilancia sea recursiva.
+
 ## Índice
 
 - [¿Qué es SiftFlow?](#qué-es-siftflow)

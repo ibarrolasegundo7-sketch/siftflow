@@ -240,7 +240,7 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     @app.get("/", response_class=HTMLResponse)
     def index():
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        injected = html.replace(
+        injected = html.replace("{{version}}", __version__).replace(
             "<head>",
             f'<head>\n  <meta name="siftflow-token" content="{active_token}" />',
             1,
