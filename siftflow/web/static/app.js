@@ -2,10 +2,11 @@ const state = { folders: [], rules: [], presets: [], history: [], lang: localSto
 
 const I18N = {
   es: {
-    nav_rules: "Reglas & Carpetas", nav_sim: "Simulador Dry-Run", nav_presets: "Plantillas Listas", nav_history: "Historial & Rollback",
+    wait_label: "Espera (s)",
+    nav_rules: "Reglas y carpetas", nav_sim: "Simulador", nav_presets: "Plantillas", nav_history: "Historial",
     local_badge: "100% Local · Token Protegido", export_btn: "Exportar JSON", import_btn: "Importar",
-    page_title: "Reglas y Carpetas Vigiladas (Beta)", page_sub: "Automatiza descargas, facturas, capturas y archivos sin suscripciones.",
-    btn_dry: "Simular (Dry-Run)", btn_run: "Ejecutar Reglas Ahora",
+    page_title: "Reglas y Carpetas Vigiladas (Beta)", page_sub: "Elegí qué carpetas vigilar y cómo organizar sus archivos.",
+    btn_dry: "Simular", btn_run: "Ejecutar reglas",
     kpi_folders: "Carpetas Activas", kpi_rules: "Reglas Activas", kpi_files: "Archivos Organizados", kpi_bytes: "Volumen Procesado",
     hdr_folders: "Carpetas Vigiladas", btn_add_folder: "+ Carpeta", hdr_rules: "Reglas de Automatización", btn_add_rule: "+ Nueva Regla",
     hdr_sim: "Vista Previa de Simulación (Dry-Run)", sim_hint: "Ejecuta una simulación para previsualizar cambios sin tocar el disco.",
@@ -20,6 +21,7 @@ const I18N = {
     btn_create_rule: "Crear Regla", autostart_on: "Inicio automático: ON", autostart_off: "Inicio automático: OFF"
   },
   en: {
+    wait_label: "Wait (s)",
     nav_rules: "Rules & Folders", nav_sim: "Dry-Run Simulator", nav_presets: "Ready Presets", nav_history: "History & Rollback",
     local_badge: "100% Local · Token Protected", export_btn: "Export JSON", import_btn: "Import",
     page_title: "Rules & Watched Folders (Beta)", page_sub: "Automate downloads, invoices, screenshots, and files with zero subscriptions.",
@@ -80,6 +82,7 @@ function getToken() {
 
 function applyLang(lang) {
   state.lang = lang;
+  document.documentElement.lang = lang;
   localStorage.setItem("sf_lang", lang);
   const dict = I18N[lang] || I18N.es;
   document.querySelectorAll("[data-i18n]").forEach((node) => {
@@ -89,6 +92,7 @@ function applyLang(lang) {
   document.getElementById("lang-es").classList.toggle("active-lang", lang === "es");
   document.getElementById("lang-en").classList.toggle("active-lang", lang === "en");
   updateAutostartBtn();
+  updateTitle();
 }
 
 function updateAutostartBtn() {
@@ -107,16 +111,21 @@ async function api(path, opts = {}) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || "API Error");
+    const detail = Array.isArray(err.detail)
+      ? err.detail.map((issue) => issue.msg).join(" · ")
+      : err.detail;
+    throw new Error(detail || res.statusText || "API Error");
   }
   return res.json();
 }
 
+let toastTimer;
 function toast(msg) {
   const node = document.getElementById("toast");
   node.textContent = msg;
   node.classList.remove("hidden");
-  setTimeout(() => node.classList.add("hidden"), 3200);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.add("hidden"), 3200);
 }
 
 function fmtBytes(bytes) {
@@ -157,7 +166,7 @@ function renderFolders() {
   const wrap = document.getElementById("folders-list");
   clearNode(wrap);
   if (!state.folders.length) {
-    wrap.appendChild(el("div", "muted", state.lang === "en" ? "No watched folders yet." : "No hay carpetas vigiladas."));
+    wrap.appendChild(el("div", "muted", state.lang === "en" ? "No watched folders yet." : "Agregá una carpeta para empezar."));
     return;
   }
   state.folders.forEach((f) => {
@@ -183,7 +192,7 @@ function renderRules() {
   const wrap = document.getElementById("rules-list");
   clearNode(wrap);
   if (!state.rules.length) {
-    wrap.appendChild(el("div", "muted", state.lang === "en" ? "No rules configured." : "No hay reglas configuradas."));
+    wrap.appendChild(el("div", "muted", state.lang === "en" ? "No rules configured." : "Creá una regla o elegí una plantilla para tu carpeta."));
     return;
   }
   const folderMap = Object.fromEntries(state.folders.map((f) => [f.id, f.name]));
@@ -212,6 +221,7 @@ function renderRules() {
 function renderFolderSelects() {
   ["rul-folder", "preset-folder-select"].forEach((id) => {
     const sel = document.getElementById(id);
+    const previous = sel.value;
     clearNode(sel);
     if (!state.folders.length) {
       const opt = el("option", "", "--");
@@ -222,6 +232,7 @@ function renderFolderSelects() {
     state.folders.forEach((f) => {
       const opt = el("option", "", `${f.name} (${f.path})`);
       opt.value = f.id;
+      opt.selected = f.id === previous;
       sel.appendChild(opt);
     });
   });
@@ -277,6 +288,18 @@ function renderHistory() {
 }
 
 async function runEngine(dryRun) {
+  const stability = document.getElementById("stability-seconds");
+  if (!stability.reportValidity()) return;
+  const buttons = document.querySelectorAll("#btn-dry-run, #btn-run-now");
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    await executeRules(dryRun, stability.valueAsNumber);
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+async function executeRules(dryRun, stabilitySeconds) {
   if (!dryRun) {
     const hasDestructive = state.rules.some((r) => r.enabled && r.actions.some((a) => a.type === "trash" || a.collision === "overwrite"));
     if (hasDestructive) {
@@ -293,7 +316,7 @@ async function runEngine(dryRun) {
     }
   }
   try {
-    const batch = await api("/api/execute", { method: "POST", body: JSON.stringify({ dry_run: dryRun, stability_seconds: parseFloat(document.getElementById("stability-seconds")?.value || "0.25"), allow_destructive: !dryRun && state.rules.some((r) => r.enabled && r.actions.some((a) => a.type === "trash" || a.collision === "overwrite")) }) });
+    const batch = await api("/api/execute", { method: "POST", body: JSON.stringify({ dry_run: dryRun, stability_seconds: stabilitySeconds, allow_destructive: !dryRun && state.rules.some((r) => r.enabled && r.actions.some((a) => a.type === "trash" || a.collision === "overwrite")) }) });
     if (dryRun) {
       switchTab("simulator");
       document.getElementById("sim-summary").textContent = `Scanned: ${batch.total_scanned} · Matched: ${batch.total_matched} · Operations: ${batch.operations.length}`;
@@ -352,8 +375,15 @@ async function undoBatch(batchId) {
   refreshAll();
 }
 
+function updateTitle() {
+  const tab = document.querySelector(".nav-btn.active");
+  document.getElementById("page-title").textContent = tab.textContent;
+  document.querySelector(".subtitle").hidden = tab.dataset.tab !== "rules";
+}
+
 function switchTab(name) {
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  updateTitle();
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
 }
 
@@ -406,25 +436,34 @@ document.getElementById("form-folder").addEventListener("submit", async (e) => {
 
 document.getElementById("form-rule").addEventListener("submit", async (e) => {
   e.preventDefault();
-  await api("/api/rules", {
-    method: "POST",
-    body: JSON.stringify({
-      name: document.getElementById("rul-name").value,
-      description: document.getElementById("rul-desc").value,
-      folder_id: document.getElementById("rul-folder").value,
-      match_mode: document.getElementById("rul-mode").value,
-      conditions: [{ type: document.getElementById("rul-cond-type").value, value: document.getElementById("rul-cond-val").value }],
-      actions: [{
-        type: document.getElementById("rul-act-type").value,
-        target: document.getElementById("rul-act-target").value,
-        collision: document.getElementById("rul-act-collision").value,
-      }],
-    }),
-  });
-  document.getElementById("modal-rule").classList.add("hidden");
-  e.target.reset();
-  toast("Rule saved");
-  refreshAll();
+  const form = e.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  try {
+    await api("/api/rules", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("rul-name").value,
+        description: document.getElementById("rul-desc").value,
+        folder_id: document.getElementById("rul-folder").value,
+        match_mode: document.getElementById("rul-mode").value,
+        conditions: [{ type: document.getElementById("rul-cond-type").value, value: document.getElementById("rul-cond-val").value }],
+        actions: [{
+          type: document.getElementById("rul-act-type").value,
+          target: document.getElementById("rul-act-target").value,
+          collision: document.getElementById("rul-act-collision").value,
+        }],
+      }),
+    });
+    document.getElementById("modal-rule").classList.add("hidden");
+    e.target.reset();
+    toast(state.lang === "en" ? "Rule saved" : "Regla guardada");
+    await refreshAll();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    submit.disabled = false;
+  }
 });
 
 document.getElementById("btn-export").addEventListener("click", async () => {
@@ -433,11 +472,13 @@ document.getElementById("btn-export").addEventListener("click", async () => {
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
   a.download = "siftflow-rules.json";
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
 document.getElementById("input-import").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
+  e.target.value = "";
   try {
     const parsed = JSON.parse(await file.text());
     const hasDestructive = (parsed.rules || []).some((r) => (r.actions || []).some((a) => a.type === "trash" || a.collision === "overwrite"));

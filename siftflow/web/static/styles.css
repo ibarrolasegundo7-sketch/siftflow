@@ -295,3 +295,58 @@ input:focus, select:focus { outline: none; border-color: var(--amber); }
   gap: 12px;
 }
 .recovery-banner.hidden { display: none; }
+
+:root { color-scheme: dark; }
+.main, .panel, .item-card > div, .kpi-card { min-width: 0; }
+.main { width: 100%; margin-inline: auto; }
+.topbar, .topbar-actions, .panel-header, .item-title, .recovery-banner { flex-wrap: wrap; }
+.topbar-actions, .stability-lbl { align-items: center; }
+.stability-lbl { display: inline-flex; gap: 6px; color: var(--muted); font-size: 12px; }
+.nav-btn { justify-content: flex-start; }
+.nav-btn.active { box-shadow: inset 3px 0 var(--amber); }
+.kpi-card {
+  background: linear-gradient(120deg, var(--surface-2), var(--surface));
+  border-top: 2px solid var(--blue);
+}
+.kpi-card:nth-child(2) { border-top-color: var(--amber); }
+.kpi-card:nth-child(3) { border-top-color: var(--green); }
+.kpi-card:nth-child(4) { border-top-color: #b59af8; }
+.kpi-value { font-size: clamp(18px, 2vw, 26px); overflow-wrap: anywhere; }
+.list-stack > .muted:only-child {
+  padding: 28px 16px;
+  text-align: center;
+  border: 1px dashed #425067;
+  border-radius: 9px;
+  background: var(--bg);
+}
+.item-card, .modal-card, .toast { overflow-wrap: anywhere; }
+.modal-card { max-height: 90dvh; overflow-y: auto; }
+.toast { max-width: calc(100vw - 44px); }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+button:disabled { cursor: wait; opacity: .6; }
+
+@media (max-width: 1100px) {
+  .split-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 920px) {
+  .app-shell { grid-template-rows: auto 1fr; }
+  .sidebar { gap: 12px; border: 0; border-bottom: 1px solid var(--border); }
+  .brand { padding: 0; border: 0; }
+  .nav, .sidebar-footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nav { margin-top: 12px; }
+  .nav-btn { justify-content: center; text-align: center; }
+  .sidebar-footer { padding-top: 12px; }
+  .io-actions { flex-wrap: wrap; }
+}
+@media (max-width: 600px) {
+  .main, .sidebar, .panel, .modal-card { padding: 14px; }
+  .topbar-actions { width: 100%; }
+  .topbar-actions button { flex: 1; }
+  .stability-lbl, .io-actions { grid-column: 1 / -1; width: 100%; }
+  .pill-local { display: none; }
+  .form-row { grid-template-columns: 1fr; }
+  .kpi-card { padding: 12px; }
+  .kpi-row { gap: 8px; }
+  .kpi-label { font-size: 11px; }
+  .item-card { flex-direction: column; }
+}
