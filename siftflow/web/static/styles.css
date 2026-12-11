@@ -392,3 +392,4 @@ input:focus, select:focus { outline: none; border-color: var(--amber); }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+.data-table td:nth-child(2) { white-space: nowrap; }

@@ -1,5 +1,19 @@
 # Changelog
 
+## [Sin publicar]
+
+### Fixed
+- **Plantillas (`core/planner.py`):** `expand_template()` reemplaza las variables en una sola pasada; un archivo llamado `{name}.txt` ya no provoca una segunda expansión.
+- **Condición `extension` (`core/matcher.py`):** admite extensiones compuestas (`tar.gz`) y valores con punto inicial.
+- **Validación (`core/models.py`):** se rechazan valores de condición vacíos (antes `name_contains` vacío coincidía con todo) y nombres vacíos de reglas y carpetas.
+- **API (`web/app.py`):** la cabecera `Host: [::1]:puerto` ya no se rechaza; una ruta de carpeta que apunta a un archivo devuelve 400; `limit` del historial se acota a 1–500; editar una regla conserva su `created_at`.
+- **CLI (`cli.py`):** `import` informa JSON inválido o esquema incorrecto sin traceback; `export` y `undo` manejan errores de E/S y permisos; color inválido en `siftflow ui`.
+- **Interfaz:** la versión mostrada ya no estaba fija en `1.3.0-beta.2`; los errores al crear reglas o eliminar elementos ahora se muestran; reimportar el mismo archivo vuelve a funcionar.
+
+### Changed
+- **Interfaz web rediseñada:** editor de reglas con varias condiciones y acciones, negación, prioridad y «detener tras coincidir»; edición y activación en línea de reglas y carpetas; búsqueda de reglas; diálogos de confirmación para ejecutar, eliminar, deshacer e importar; notificaciones por tipo; traducción completa ES/EN; pasos de inicio; detalle de operaciones en el historial; simulación por carpeta; diseño adaptable a móvil.
+- Pruebas de regresión nuevas en `tests/test_ux_fixes.py` y reemplazo de `.copy()` obsoleto de Pydantic en las pruebas.
+
 ## [1.3.0-beta.5] - 2026-12-02
 
 ### Fixed & Added (Distribution & Stabilization)
