@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SiftFlow — Local-First File Automation</title>
+  <title>SiftFlow — Automatización local de archivos</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -15,80 +15,85 @@
           <img src="/static/logo.svg" alt="SiftFlow" class="brand-logo" />
           <div>
             <div class="brand-name">SiftFlow</div>
-            <div class="brand-sub">v1.3.0-beta.2 · Local-First</div>
+            <div class="brand-sub" id="app-version">v—</div>
           </div>
         </div>
 
-        <nav class="nav">
-          <button class="nav-btn active" data-tab="rules" data-i18n="nav_rules">Reglas &amp; Carpetas</button>
-          <button class="nav-btn" data-tab="simulator" data-i18n="nav_sim">Simulador Dry-Run</button>
-          <button class="nav-btn" data-tab="presets" data-i18n="nav_presets">Plantillas Listas</button>
-          <button class="nav-btn" data-tab="history" data-i18n="nav_history">Historial &amp; Rollback</button>
+        <nav class="nav" aria-label="Main">
+          <button class="nav-btn active" data-tab="rules"><span class="nav-ico" aria-hidden="true">⚙</span><span data-i18n="nav_rules">Reglas y carpetas</span></button>
+          <button class="nav-btn" data-tab="simulator"><span class="nav-ico" aria-hidden="true">◎</span><span data-i18n="nav_sim">Simulador</span></button>
+          <button class="nav-btn" data-tab="presets"><span class="nav-ico" aria-hidden="true">▦</span><span data-i18n="nav_presets">Plantillas</span></button>
+          <button class="nav-btn" data-tab="history"><span class="nav-ico" aria-hidden="true">↺</span><span data-i18n="nav_history">Historial y Undo</span></button>
         </nav>
       </div>
 
       <div class="sidebar-footer">
-        <div class="lang-switch">
+        <div class="lang-switch" role="group" aria-label="Language">
           <button id="lang-es" class="btn-ghost btn-sm active-lang">ES</button>
           <button id="lang-en" class="btn-ghost btn-sm">EN</button>
         </div>
-        <button id="btn-autostart" class="btn-ghost btn-sm" data-i18n="autostart_btn">Inicio automático: OFF</button>
-        <div class="pill-local">
-          <span class="dot-green"></span>
-          <span data-i18n="local_badge">100% Local · Token Protegido</span>
-        </div>
+        <label class="switch-row">
+          <input type="checkbox" id="chk-autostart" />
+          <span data-i18n="autostart_lbl">Iniciar con el sistema</span>
+        </label>
         <div class="io-actions">
-          <button id="btn-export" class="btn-ghost btn-sm" data-i18n="export_btn">Exportar JSON</button>
+          <button id="btn-export" class="btn-ghost btn-sm" data-i18n="export_btn">Exportar</button>
           <label class="btn-ghost btn-sm import-label">
             <span data-i18n="import_btn">Importar</span>
-            <input type="file" id="input-import" accept=".json" hidden />
+            <input type="file" id="input-import" accept=".json,application/json" hidden />
           </label>
+        </div>
+        <div class="pill-local">
+          <span class="dot-green"></span>
+          <span data-i18n="local_badge">100% local · API con token</span>
         </div>
       </div>
     </aside>
 
     <main class="main">
+      <div id="beta-banner" class="info-banner">
+        <span data-i18n="beta_msg">Beta: probá primero con archivos descartables y usá siempre «Simular» antes de ejecutar.</span>
+        <button id="btn-dismiss-beta" class="btn-ghost btn-sm" aria-label="Cerrar">✕</button>
+      </div>
+
       <div id="recovery-banner" class="recovery-banner hidden">
         <span data-i18n="recovery_msg">Se detectaron ejecuciones interrumpidas tras un cierre inesperado.</span>
-        <button id="btn-recover" class="btn-primary btn-sm" data-i18n="recover_btn">Recuperar / Revertir</button>
+        <button id="btn-recover" class="btn-primary btn-sm" data-i18n="recover_btn">Recuperar / revertir</button>
       </div>
 
       <header class="topbar">
         <div>
-          <h1 id="page-title" data-i18n="page_title">Reglas y Carpetas Vigiladas</h1>
-          <p class="subtitle" data-i18n="page_sub">Automatiza descargas, facturas, capturas y archivos sin suscripciones.</p>
+          <h1 id="page-title">Reglas y carpetas</h1>
+          <p class="subtitle" id="page-sub"></p>
         </div>
         <div class="topbar-actions">
-          <label class="stability-lbl" title="File stability wait (s)">Estab.(s)<input type="number" id="stability-seconds" min="0" max="10" step="0.05" value="0.25" style="width:70px;margin:0 4px;" /></label>
-          <button id="btn-dry-run" class="btn-secondary" data-i18n="btn_dry">Simular (Dry-Run)</button>
-          <button id="btn-run-now" class="btn-primary" data-i18n="btn_run">Ejecutar Reglas Ahora</button>
+          <label class="stability-lbl" data-i18n-title="stability_help" title="">
+            <span data-i18n="stability_lbl">Espera de estabilidad (s)</span>
+            <input type="number" id="stability-seconds" min="0" max="10" step="0.05" value="0.25" />
+          </label>
+          <button id="btn-dry-run" class="btn-secondary" data-i18n="btn_dry">Simular</button>
+          <button id="btn-run-now" class="btn-primary" data-i18n="btn_run">Ejecutar ahora</button>
         </div>
       </header>
 
       <section class="kpi-row">
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n="kpi_folders">Carpetas Activas</div>
-          <div class="kpi-value" id="kpi-folders">0</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n="kpi_rules">Reglas Activas</div>
-          <div class="kpi-value" id="kpi-rules">0</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n="kpi_files">Archivos Organizados</div>
-          <div class="kpi-value" id="kpi-files">0</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n="kpi_bytes">Volumen Procesado</div>
-          <div class="kpi-value" id="kpi-bytes">0 KB</div>
-        </div>
+        <div class="kpi-card"><div class="kpi-label" data-i18n="kpi_folders">Carpetas activas</div><div class="kpi-value" id="kpi-folders">0</div></div>
+        <div class="kpi-card"><div class="kpi-label" data-i18n="kpi_rules">Reglas activas</div><div class="kpi-value" id="kpi-rules">0</div></div>
+        <div class="kpi-card"><div class="kpi-label" data-i18n="kpi_files">Archivos organizados</div><div class="kpi-value" id="kpi-files">0</div></div>
+        <div class="kpi-card"><div class="kpi-label" data-i18n="kpi_bytes">Volumen procesado</div><div class="kpi-value" id="kpi-bytes">0 KB</div></div>
+      </section>
+
+      <section id="onboarding" class="onboarding hidden">
+        <div class="step" id="step-folder"><span class="step-num">1</span><span data-i18n="ob_step1">Agregá una carpeta para vigilar</span></div>
+        <div class="step" id="step-rule"><span class="step-num">2</span><span data-i18n="ob_step2">Creá una regla o instalá una plantilla</span></div>
+        <div class="step" id="step-sim"><span class="step-num">3</span><span data-i18n="ob_step3">Simulá, revisá y ejecutá</span></div>
       </section>
 
       <section id="tab-rules" class="tab-panel active">
         <div class="split-grid">
           <div class="panel">
             <div class="panel-header">
-              <h2 data-i18n="hdr_folders">Carpetas Vigiladas</h2>
+              <h2 data-i18n="hdr_folders">Carpetas vigiladas</h2>
               <button id="btn-new-folder" class="btn-secondary btn-sm" data-i18n="btn_add_folder">+ Carpeta</button>
             </div>
             <div id="folders-list" class="list-stack"></div>
@@ -96,8 +101,11 @@
 
           <div class="panel">
             <div class="panel-header">
-              <h2 data-i18n="hdr_rules">Reglas de Automatización</h2>
-              <button id="btn-new-rule" class="btn-primary btn-sm" data-i18n="btn_add_rule">+ Nueva Regla</button>
+              <h2 data-i18n="hdr_rules">Reglas de automatización</h2>
+              <div class="panel-tools">
+                <input type="search" id="rules-filter" class="input-sm" data-i18n-placeholder="search_rules" placeholder="Buscar reglas…" />
+                <button id="btn-new-rule" class="btn-primary btn-sm" data-i18n="btn_add_rule">+ Nueva regla</button>
+              </div>
             </div>
             <div id="rules-list" class="list-stack"></div>
           </div>
@@ -107,17 +115,21 @@
       <section id="tab-simulator" class="tab-panel">
         <div class="panel">
           <div class="panel-header">
-            <h2 data-i18n="hdr_sim">Vista Previa de Simulación (Dry-Run)</h2>
-            <span id="sim-summary" class="mono muted" data-i18n="sim_hint">Ejecuta una simulación para previsualizar cambios sin tocar el disco.</span>
+            <h2 data-i18n="hdr_sim">Vista previa de la simulación</h2>
+            <div class="panel-tools">
+              <select id="sim-folder" class="input-sm"></select>
+              <button id="btn-sim-run" class="btn-secondary btn-sm" data-i18n="btn_dry">Simular</button>
+            </div>
           </div>
-          <div id="sim-table-wrap" class="table-wrap">
+          <p id="sim-summary" class="muted sim-summary" data-i18n="sim_hint">Ejecutá una simulación para previsualizar los cambios sin tocar el disco.</p>
+          <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
                   <th data-i18n="th_rule">Regla</th>
                   <th data-i18n="th_action">Acción</th>
                   <th data-i18n="th_src">Origen</th>
-                  <th data-i18n="th_dest">Destino Proyectado</th>
+                  <th data-i18n="th_dest">Destino proyectado</th>
                   <th data-i18n="th_status">Estado</th>
                 </tr>
               </thead>
@@ -130,10 +142,10 @@
       <section id="tab-presets" class="tab-panel">
         <div class="panel">
           <div class="panel-header">
-            <h2 data-i18n="hdr_presets">Biblioteca de Plantillas</h2>
-            <div class="preset-target-wrap">
-              <label for="preset-folder-select" data-i18n="lbl_dest_folder">Carpeta destino:</label>
-              <select id="preset-folder-select"></select>
+            <h2 data-i18n="hdr_presets">Biblioteca de plantillas</h2>
+            <div class="panel-tools">
+              <label for="preset-folder-select" class="muted small" data-i18n="lbl_dest_folder">Instalar en:</label>
+              <select id="preset-folder-select" class="input-sm"></select>
             </div>
           </div>
           <div id="presets-grid" class="cards-grid"></div>
@@ -143,8 +155,14 @@
       <section id="tab-history" class="tab-panel">
         <div class="panel">
           <div class="panel-header">
-            <h2 data-i18n="hdr_history">Historial de Ejecuciones y Rollback</h2>
-            <button id="btn-refresh-history" class="btn-ghost btn-sm" data-i18n="btn_refresh">Actualizar</button>
+            <h2 data-i18n="hdr_history">Historial de ejecuciones</h2>
+            <div class="panel-tools">
+              <label class="switch-row small">
+                <input type="checkbox" id="chk-hide-sim" checked />
+                <span data-i18n="hide_sim">Ocultar simulaciones</span>
+              </label>
+              <button id="btn-refresh-history" class="btn-ghost btn-sm" data-i18n="btn_refresh">Actualizar</button>
+            </div>
           </div>
           <div id="history-list" class="list-stack"></div>
         </div>
@@ -153,19 +171,24 @@
   </div>
 
   <!-- MODAL: FOLDER -->
-  <div id="modal-folder" class="modal hidden">
+  <div id="modal-folder" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mdl-folder-title">
     <div class="modal-card">
-      <h3 data-i18n="mdl_folder_title">Añadir Carpeta Vigilada</h3>
+      <h3 id="mdl-folder-title">Carpeta vigilada</h3>
       <form id="form-folder">
+        <input type="hidden" id="fld-id" />
         <label><span data-i18n="lbl_name">Nombre descriptivo</span>
-          <input type="text" id="fld-name" placeholder="Downloads" required />
+          <input type="text" id="fld-name" placeholder="Descargas" required maxlength="120" />
         </label>
         <label><span data-i18n="lbl_path">Ruta absoluta o con ~</span>
-          <input type="text" id="fld-path" placeholder="~/Downloads" required />
+          <input type="text" id="fld-path" placeholder="~/Downloads" required autocomplete="off" spellcheck="false" />
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="fld-recursive" />
-          <span data-i18n="lbl_recursive">Incluir subcarpetas recursivamente</span>
+          <span data-i18n="lbl_recursive">Incluir subcarpetas</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="fld-enabled" checked />
+          <span data-i18n="lbl_enabled">Activa</span>
         </label>
         <div class="modal-actions">
           <button type="button" class="btn-ghost" data-close="modal-folder" data-i18n="btn_cancel">Cancelar</button>
@@ -176,91 +199,77 @@
   </div>
 
   <!-- MODAL: RULE -->
-  <div id="modal-rule" class="modal hidden">
+  <div id="modal-rule" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mdl-rule-title">
     <div class="modal-card modal-lg">
-      <h3 data-i18n="mdl_rule_title">Crear Regla de Automatización</h3>
+      <h3 id="mdl-rule-title">Regla</h3>
       <form id="form-rule">
+        <input type="hidden" id="rul-id" />
         <div class="form-row">
           <label><span data-i18n="lbl_rule_name">Nombre de la regla</span>
-            <input type="text" id="rul-name" placeholder="PDFs -> Docs" required />
+            <input type="text" id="rul-name" placeholder="PDFs → Documentos" required maxlength="120" />
           </label>
           <label><span data-i18n="lbl_watch_folder">Carpeta vigilada</span>
             <select id="rul-folder" required></select>
           </label>
         </div>
-        <div class="form-row">
-          <label><span data-i18n="lbl_desc">Descripción</span>
-            <input type="text" id="rul-desc" placeholder="Optional" />
-          </label>
-          <label><span data-i18n="lbl_mode">Modo de coincidencia</span>
-            <select id="rul-mode">
-              <option value="all">ALL (AND)</option>
-              <option value="any">ANY (OR)</option>
+        <label><span data-i18n="lbl_desc">Descripción (opcional)</span>
+          <input type="text" id="rul-desc" />
+        </label>
+
+        <div class="subbox">
+          <div class="subbox-head">
+            <span data-i18n="lbl_cond">Si…</span>
+            <select id="rul-mode" class="input-sm inline-select">
+              <option value="all" data-i18n="mode_all">se cumplen TODAS las condiciones</option>
+              <option value="any" data-i18n="mode_any">se cumple ALGUNA condición</option>
             </select>
-          </label>
+          </div>
+          <div id="cond-list" class="row-list"></div>
+          <button type="button" id="btn-add-cond" class="btn-ghost btn-sm" data-i18n="btn_add_cond">+ Condición</button>
         </div>
 
         <div class="subbox">
-          <div class="subbox-head" data-i18n="lbl_cond">Condición Principal</div>
-          <div class="form-row">
-            <select id="rul-cond-type">
-              <option value="extension">extension (pdf,png,jpg)</option>
-              <option value="name_contains">name_contains</option>
-              <option value="name_regex">name_regex</option>
-              <option value="size_gt_kb">size_gt_kb</option>
-              <option value="size_lt_kb">size_lt_kb</option>
-              <option value="age_days_gt">age_days_gt</option>
-              <option value="content_contains">content_contains</option>
-            </select>
-            <input type="text" id="rul-cond-val" placeholder="pdf,docx" required />
-          </div>
+          <div class="subbox-head"><span data-i18n="lbl_act">Entonces…</span></div>
+          <div id="act-list" class="row-list"></div>
+          <button type="button" id="btn-add-act" class="btn-ghost btn-sm" data-i18n="btn_add_act">+ Acción</button>
+          <div class="hint" data-i18n="tpl_hint">Variables: {year} {month} {day} {stem} {ext} {name} {parent} {size_kb}</div>
         </div>
 
-        <div class="subbox">
-          <div class="subbox-head" data-i18n="lbl_act">Acción y Colisión</div>
+        <details class="advanced">
+          <summary data-i18n="lbl_advanced">Opciones avanzadas</summary>
           <div class="form-row">
-            <select id="rul-act-type">
-              <option value="move">move</option>
-              <option value="copy">copy</option>
-              <option value="rename">rename</option>
-              <option value="archive_zip">archive_zip</option>
-              <option value="trash">trash (reversible)</option>
-            </select>
-            <input type="text" id="rul-act-target" placeholder="Documentos/{year}/{month}" />
+            <label><span data-i18n="lbl_priority">Prioridad (menor = primero)</span>
+              <input type="number" id="rul-priority" value="100" min="0" max="100000" step="1" />
+            </label>
+            <div class="checks-col">
+              <label class="checkbox-row"><input type="checkbox" id="rul-stop" checked /><span data-i18n="lbl_stop">Detener tras coincidir</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="rul-enabled" checked /><span data-i18n="lbl_enabled">Activa</span></label>
+            </div>
           </div>
-          <div class="form-row" style="margin-top:8px;">
-            <select id="rul-act-collision">
-              <option value="rename_counter">rename_counter (safe)</option>
-              <option value="skip">skip</option>
-              <option value="overwrite">overwrite (with backup)</option>
-            </select>
-            <div class="hint mono">{year}, {month}, {day}, {stem}, {ext}, {name}</div>
-          </div>
-        </div>
+        </details>
 
         <div class="modal-actions">
           <button type="button" class="btn-ghost" data-close="modal-rule" data-i18n="btn_cancel">Cancelar</button>
-          <button type="submit" class="btn-primary" data-i18n="btn_create_rule">Crear Regla</button>
+          <button type="submit" class="btn-primary" data-i18n="btn_save">Guardar</button>
         </div>
       </form>
     </div>
   </div>
 
-  
-  <!-- MODAL: DESTRUCTIVE CONFIRMATION -->
-  <div id="modal-confirm-destructive" class="modal hidden">
-    <div class="modal-card modal-lg">
-      <h3 data-i18n="mdl_confirm_title">Confirmar Operación Destructiva</h3>
-      <p id="confirm-summary" class="muted" style="margin-bottom:10px;"></p>
-      <div id="confirm-details" class="subbox mono" style="max-height:220px;overflow:auto;margin-bottom:14px;"></div>
+  <!-- MODAL: CONFIRMATION -->
+  <div id="modal-confirm" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-card">
+      <h3 id="confirm-title"></h3>
+      <p id="confirm-summary" class="muted confirm-summary"></p>
+      <div id="confirm-details" class="subbox mono confirm-details"></div>
       <div class="modal-actions">
         <button type="button" class="btn-ghost" id="btn-confirm-cancel" data-i18n="btn_cancel">Cancelar</button>
-        <button type="button" class="btn-danger" id="btn-confirm-proceed" data-i18n="btn_confirm_exec">Confirmar y Ejecutar</button>
+        <button type="button" class="btn-danger-solid" id="btn-confirm-proceed"></button>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>
