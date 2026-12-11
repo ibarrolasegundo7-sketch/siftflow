@@ -27,7 +27,7 @@ console = Console()
 def cmd_ui(args: argparse.Namespace) -> None:
     app = create_app(db_path=args.db)
     console.print(
-        f"[bold amber]SiftFlow v{__version__}[/] UI running at [cyan]http://{args.host}:{args.port}[/]"
+        f"[bold yellow]SiftFlow v{__version__}[/] UI running at [cyan]http://{args.host}:{args.port}[/]"
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
@@ -92,7 +92,7 @@ def cmd_undo(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
     try:
         batch = undo_batch(storage, args.batch_id, force=args.force)
-    except ValueError as exc:
+    except (ValueError, PermissionError) as exc:
         console.print(f"[red]Error:[/] {exc}")
         sys.exit(1)
 
@@ -149,17 +149,28 @@ def cmd_presets(_: argparse.Namespace) -> None:
 def cmd_export(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
     data = storage.export_config()
-    Path(args.output).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        Path(args.output).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        console.print(f"[red]Error:[/] cannot write {args.output}: {exc}")
+        sys.exit(2)
     console.print(f"[green]Exported[/] {len(data['folders'])} folders and {len(data['rules'])} rules to {args.output}")
 
 
 def cmd_import(args: argparse.Namespace) -> None:
     storage = Storage(db_path=args.db)
-    raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        console.print(f"[red]Error:[/] cannot read {args.input}: {exc}")
+        sys.exit(2)
+    if not isinstance(raw, dict):
+        console.print("[red]Error:[/] the JSON file must contain an object with 'folders' and 'rules'.")
+        sys.exit(2)
     if args.yes:
         raw["confirm_destructive"] = True
-    payload = ImportConfigPayload(**raw)
     try:
+        payload = ImportConfigPayload(**raw)
         validate_import_payload(payload)
     except (ValueError, PermissionError) as exc:
         console.print(f"[red]Error:[/] {exc}")

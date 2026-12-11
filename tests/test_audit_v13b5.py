@@ -195,7 +195,7 @@ class TestAuditV13B5(unittest.TestCase):
         self.assertEqual([r.id for r in listed], ["r_a", "r_b"])
         digest = compute_rules_digest(listed, folders=[fld])
 
-        r2_reprio = r2.copy(update={"priority": 5})
+        r2_reprio = r2.model_copy(update={"priority": 5})
         with self.assertRaises(PermissionError):
             require_destructive_authorization([r1, r2_reprio], allow_destructive=True, authorized_rules_digest=digest, folders=[fld])
 
