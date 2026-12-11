@@ -168,17 +168,17 @@ class TestAuditV13B4(unittest.TestCase):
         base_digest = compute_rules_digest([rule], folders=[folder])
 
         # Mutate folder path
-        f_bad_path = folder.copy(update={"path": str(self.base / "Other")})
+        f_bad_path = folder.model_copy(update={"path": str(self.base / "Other")})
         with self.assertRaises(PermissionError):
             require_destructive_authorization([rule], allow_destructive=True, authorized_rules_digest=base_digest, folders=[f_bad_path])
 
         # Mutate rule priority
-        r_bad_prio = rule.copy(update={"priority": 999})
+        r_bad_prio = rule.model_copy(update={"priority": 999})
         with self.assertRaises(PermissionError):
             require_destructive_authorization([r_bad_prio], allow_destructive=True, authorized_rules_digest=base_digest, folders=[folder])
 
         # Mutate stop_on_match
-        r_bad_stop = rule.copy(update={"stop_on_match": False})
+        r_bad_stop = rule.model_copy(update={"stop_on_match": False})
         with self.assertRaises(PermissionError):
             require_destructive_authorization([r_bad_stop], allow_destructive=True, authorized_rules_digest=base_digest, folders=[folder])
 

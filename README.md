@@ -21,9 +21,9 @@
 > [!WARNING]
 > **SiftFlow está en fase beta experimental.** Puede modificar, trasladar, sobrescribir y recuperar archivos. Usalo primero con datos descartables y mantené copias de seguridad independientes. No se garantiza ausencia de pérdida de datos ante todos los fallos de hardware, sistema operativo, sistema de archivos o procesos externos. La compilación y distribución de ejecutables todavía están pendientes de verificación.
 
-![Captura de referencia del panel de SiftFlow](docs/screenshots/siftflow-dashboard.png)
+![Panel de reglas y carpetas de SiftFlow](docs/screenshots/siftflow-dashboard.png)
 
-*Captura incluida en el repositorio; puede diferir de la interfaz de la versión actual.*
+*Panel web local con una carpeta de prueba y tres plantillas instaladas.*
 
 ## Índice
 
@@ -33,6 +33,7 @@
 - [Estado del proyecto](#estado-del-proyecto)
 - [Instalación](#instalación)
 - [Primeros pasos](#primeros-pasos)
+- [Interfaz web](#interfaz-web)
 - [Motor de reglas](#motor-de-reglas)
 - [Plantillas y destinos](#plantillas-y-destinos)
 - [Presets incluidos](#presets-incluidos)
@@ -155,6 +156,8 @@ El diagrama resume el flujo general. No representa una garantía de que cada ope
 **Commit de referencia:** [`e8d7082`](https://github.com/ibarrolasegundo7-sketch/siftflow/commit/e8d7082c0f15cb574925f47230574aef9df8948a).  
 **Fecha del estado documentado:** 2 de diciembre de 2026.
 
+> **Actualización posterior al commit de referencia:** se corrigieron bugs de plantillas, validación, cabecera Host IPv6 y manejo de errores de la CLI, y se rediseñó la interfaz web (ver [CHANGELOG](CHANGELOG.md#sin-publicar)). En local, la suite tiene 94 pruebas aprobadas y `ruff check .` no reporta hallazgos con la configuración de `pyproject.toml`. Los datos de la tabla corresponden al commit de referencia y al CI de esa fecha.
+
 | Verificación | Resultado del commit de referencia |
 | --- | --- |
 | Pruebas funcionales y adversariales | 75 de 75 aprobadas en el trabajo de Ubuntu/Python 3.11. |
@@ -256,15 +259,32 @@ No borres la base de datos anterior para resolver una migración sin conservar u
 
 1. Creá una carpeta descartable llamada `SiftFlow-Prueba`, fuera de directorios del sistema y de proyectos importantes.
 2. Dentro de ella, creá `factura.pdf`, `apuntes.pdf` y `foto.jpg` como archivos de ejemplo. El motor verifica la extensión para esta regla, por lo que pueden contener texto ficticio.
-3. Iniciá `siftflow ui` y abrí el panel local.
-4. En la sección de carpetas, agregá la ruta absoluta de `SiftFlow-Prueba`. Dejá desactivada la exploración recursiva.
-5. En reglas, agregá una condición de extensión con valor `pdf`.
-6. Elegí la acción mover, destino relativo `Documentos` y política `rename_counter` (conservar ambos archivos mediante sufijo).
-7. Ejecutá primero **Dry-Run** y verificá que solo se planifiquen dos movimientos.
-8. Si la vista previa es correcta, ejecutá la regla real. Consultá el historial y verificá los archivos en el explorador.
-9. Utilizá Undo sobre el lote recién ejecutado. Comprobá que ambos PDFs vuelvan a su carpeta inicial.
+3. Iniciá `siftflow ui` y abrí `http://127.0.0.1:8765`. Los tres pasos de la parte superior del panel te guían hasta completar la primera ejecución.
+4. Pulsá **+ Carpeta** y escribí la ruta absoluta de `SiftFlow-Prueba`. Dejá sin marcar «Incluir subcarpetas».
+5. Pulsá **+ Nueva regla**. En **Si…**, elegí la condición «Extensión» con valor `pdf`.
+6. En **Entonces…**, elegí «Mover a», destino `Documentos` y «Si existe: conservar ambos».
+7. Pulsá **Simular** y verificá en la tabla que solo se planifiquen dos movimientos.
+8. Si la vista previa es correcta, pulsá **Ejecutar ahora** y confirmá en el diálogo. Revisá el historial y los archivos en el explorador.
+9. En **Historial y Undo**, pulsá **Deshacer** sobre el lote. Comprobá que ambos PDFs vuelvan a su carpeta inicial.
 
 No actives sobrescritura, papelera ni vigilancia permanente hasta entender los resultados y las limitaciones.
+
+## Interfaz web
+
+`siftflow ui` abre un panel local (solo `127.0.0.1`) protegido con un token que se inyecta automáticamente en la página. Está disponible en español e inglés.
+
+| Sección | Qué permite hacer |
+| --- | --- |
+| **Reglas y carpetas** | Agregar, editar, activar/desactivar y eliminar carpetas y reglas; buscar reglas. Cada regla se muestra en lenguaje natural (`SI … ENTONCES …`) y las destructivas se marcan con ⚠. |
+| **Editor de reglas** | Varias condiciones (con modo TODAS/ALGUNA y negación «NO»), varias acciones encadenadas, política de colisión por acción, y opciones avanzadas de prioridad, «detener tras coincidir» y activación. Los campos muestran ejemplos según el tipo elegido. |
+| **Simulador** | Dry-Run sobre todas las carpetas o una en particular, con tabla de origen, destino proyectado y estado. |
+| **Plantillas** | Muestra qué hace cada preset (condiciones y acciones) y lo instala en la carpeta elegida. |
+| **Historial y Undo** | Lotes reales y simulados (filtrables), con detalle desplegable de cada operación y botón **Deshacer**. |
+| **Barra lateral** | Idioma, inicio automático, exportar/importar JSON. |
+
+Toda acción que modifica archivos o configuración (ejecutar, eliminar, deshacer, importar) pide confirmación; si hay reglas de papelera o sobrescritura, el diálogo las enumera. Los diálogos se cierran con `Esc` o haciendo clic fuera. Los mensajes de error de la API se muestran como notificaciones.
+
+![Simulador de SiftFlow](docs/screenshots/siftflow-simulator.png)
 
 ### Tutorial reproducible con CLI (Linux o Windows)
 
@@ -355,7 +375,7 @@ Las reglas se ordenan por prioridad, fecha de creación e ID. El motor admite va
 
 | Identificador | Qué comprueba | Ejemplo de `value` |
 | --- | --- | --- |
-| `extension` | Extensión final del archivo, sin distinguir mayúsculas. Admite valores separados por comas. | `pdf,docx,txt` |
+| `extension` | Extensión del archivo, sin distinguir mayúsculas y con o sin punto inicial. Admite valores separados por comas y extensiones compuestas. | `pdf,docx,tar.gz` |
 | `name_contains` | Subcadena en el nombre, sin distinguir mayúsculas. | `factura` |
 | `name_regex` | Expresión regular de Python sobre el nombre. | `(?i)^factura_.*\.pdf$` |
 | `size_gt_kb` | Tamaño mayor que el umbral, en unidades de 1024 bytes. | `5120` |
@@ -364,7 +384,7 @@ Las reglas se ordenan por prioridad, fecha de creación e ID. El motor admite va
 | `content_contains` | Subcadena del contenido leído como UTF-8, ignorando errores de decodificación. | `presupuesto` |
 | `item_type` | Tipo de elemento: archivo o directorio. | `file` / `dir` |
 
-Todas las condiciones admiten `negate: true` para invertir su resultado. Los límites de tamaño son estrictos (`>` o `<`, no inclusivos). Los valores son cadenas, incluso los numéricos. El análisis de contenido está limitado a 2 MiB por archivo; no incluye OCR, extracción de texto de PDFs ni interpretación de documentos Office. Una condición negada invierte también un resultado falso debido a que el archivo no pudo analizarse, por lo que conviene usar reglas conservadoras.
+Todas las condiciones admiten `negate: true` para invertir su resultado. El valor de una condición no puede estar vacío (un `name_contains` vacío coincidiría con todos los archivos), y los nombres de reglas y carpetas son obligatorios: la API responde 422 en esos casos. Los límites de tamaño son estrictos (`>` o `<`, no inclusivos). Los valores son cadenas, incluso los numéricos. El análisis de contenido está limitado a 2 MiB por archivo; no incluye OCR, extracción de texto de PDFs ni interpretación de documentos Office. Una condición negada invierte también un resultado falso debido a que el archivo no pudo analizarse, por lo que conviene usar reglas conservadoras.
 
 Ejemplo de combinación:
 
@@ -420,6 +440,8 @@ Las plantillas se expanden al calcular el destino o el nuevo nombre del elemento
 | `{name}` | Nombre completo. |
 | `{parent}` | Nombre de la carpeta contenedora. |
 | `{size_kb}` | Tamaño entero en unidades de 1024 bytes (0 para directorios). |
+
+Las variables se reemplazan en una sola pasada: si un archivo se llama literalmente `{name}.txt`, ese texto no vuelve a expandirse. Las llaves que no corresponden a una variable conocida se conservan tal cual.
 
 La fecha procede de `mtime` y se interpreta en la zona horaria local. No representa necesariamente la fecha de creación, la fecha EXIF de una foto ni una fecha extraída del contenido. Si no se pueden leer metadatos, ciertas rutas de planificación utilizan valores de respaldo.
 
@@ -948,7 +970,9 @@ Antes de considerar una beta pública descargable: aprobar CI completo; auditar 
 | No aparece la bandeja | El soporte depende de la sesión y del backend gráfico. No presupongas que un proceso terminó al cerrar la ventana. |
 | No se organizan archivos | Revisá carpeta habilitada, ruta, regla, condiciones, prioridad, estabilidad, permisos y colisiones. |
 | La API responde 401 | Revisá la credencial de la base de datos que usa ese servidor. |
-| La API responde 403 | Usá la URL local; no intentes evitar las protecciones de Host/Origin. |
+| La API responde 403 | Usá la URL local (`127.0.0.1`, `localhost` o `[::1]`); no intentes evitar las protecciones de Host/Origin. |
+| La API responde 422 | Falta un campo obligatorio o una condición tiene valor vacío; el detalle indica qué campo. |
+| `siftflow import` falla | La CLI informa si el archivo no existe, no es JSON válido o no cumple el esquema, y termina con código 2. |
 | El destino externo es rechazado | Configurá una raíz adicional específica en `allowed_targets` y revisá la ruta. |
 | No se ejecuta papelera/sobrescritura | Requiere autorización explícita. No la otorgues hasta revisar el plan. |
 | Dry-Run difiere de la ejecución | Pueden cambiar rutas, contenidos, permisos o colisiones entre ambas operaciones. |
@@ -965,8 +989,8 @@ Antes de considerar una beta pública descargable: aprobar CI completo; auditar 
 - Los archivos históricos sin identidad persistente o con hashes antiguos ambiguos pueden requerir recuperación manual; se prioriza conservar los archivos.
 - La vigilancia por eventos y la estabilidad de tamaño/mtime no detectan todas las condiciones de escritura concurrente. Las carpetas remotas, enlaces, junctions y entornos gráficos no tienen compatibilidad exhaustivamente certificada.
 - El análisis de contenido no interpreta formatos binarios complejos. No hay OCR, IA semántica, nube ni sincronización remota.
-- La GUI puede no exponer todas las opciones del modelo de reglas. Algunas configuraciones avanzadas requieren JSON o API.
-- El CI de referencia tiene 66 hallazgos de Ruff; las dependencias se declaran con rangos abiertos y el análisis debe repetirse para cada build. No hay lockfile completo verificado.
+- La GUI cubre condiciones, acciones, prioridad y activación, pero `allowed_targets` de una carpeta todavía se configura por JSON o API.
+- Las dependencias se declaran con rangos abiertos y el análisis debe repetirse para cada build. No hay lockfile completo verificado.
 - No se han verificado aún los ejecutables, instaladores, bandeja, desinstalación ni compatibilidad específica con todas las distribuciones y escritorios.
 
 ## Roadmap

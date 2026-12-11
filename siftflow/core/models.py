@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class MatchMode(str, Enum):
@@ -41,6 +41,14 @@ class Condition(BaseModel):
     value: str
     negate: bool = False
 
+    @field_validator("value")
+    @classmethod
+    def _value_not_blank(cls, v: str) -> str:
+        # An empty value would make name_contains/name_regex match every file.
+        if not v or not v.strip():
+            raise ValueError("Condition value cannot be empty")
+        return v
+
 
 class Action(BaseModel):
     type: ActionType
@@ -50,7 +58,7 @@ class Action(BaseModel):
 
 class Rule(BaseModel):
     id: str = ""
-    name: str
+    name: str = Field(min_length=1)
     description: str = ""
     enabled: bool = True
     folder_id: str
@@ -64,7 +72,7 @@ class Rule(BaseModel):
 
 class WatchFolder(BaseModel):
     id: str = ""
-    name: str
+    name: str = Field(min_length=1)
     path: str
     recursive: bool = False
     enabled: bool = True

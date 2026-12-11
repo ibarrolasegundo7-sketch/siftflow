@@ -68,7 +68,8 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     @app.middleware("http")
     async def host_and_origin_guard(request: Request, call_next):
         host_header = request.headers.get("host", "")
-        host_only = host_header.split(":")[0].lower()
+        # urlparse handles bracketed IPv6 hosts ("[::1]:8765") as well as "host:port".
+        host_only = (urlparse(f"//{host_header}").hostname or "").lower() if host_header else ""
         if host_only and host_only not in ALLOWED_HOSTS:
             return JSONResponse(status_code=403, content={"detail": "Forbidden host header"})
         for hdr in ("origin", "referer"):
@@ -130,6 +131,8 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
             validated = validate_watch_path(folder.path)
         except (ValueError, PermissionError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        if validated.exists() and not validated.is_dir():
+            raise HTTPException(status_code=400, detail="Path exists but is not a directory")
         if not validated.exists():
             try:
                 validated.mkdir(parents=True, exist_ok=True)
@@ -139,7 +142,7 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
 
     @app.delete("/api/folders/{folder_id}", dependencies=[Depends(require_token)])
     def delete_folder(folder_id: str) -> dict[str, bool]:
-        if not storage.delete_folder(folder_id):
+        if not storage.delete_folder(folder_id):  # also deletes the folder's rules
             raise HTTPException(status_code=404, detail="Folder not found")
         return {"deleted": True}
 
@@ -152,6 +155,11 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
     def upsert_rule(rule: Rule) -> Rule:
         if not storage.get_folder(rule.folder_id):
             raise HTTPException(status_code=404, detail="Target folder not found")
+        if rule.id:
+            existing = storage.get_rule(rule.id)
+            if existing:
+                # Editing keeps the original creation date (it participates in rule ordering).
+                rule.created_at = existing.created_at
         return storage.upsert_rule(rule)
 
     @app.delete("/api/rules/{rule_id}", dependencies=[Depends(require_token)])
@@ -176,7 +184,7 @@ def create_app(db_path: Path | str | None = None, api_token: str | None = None) 
 
     @app.get("/api/history", dependencies=[Depends(require_token)])
     def history(limit: int = 30):
-        return storage.list_batches(limit=limit)
+        return storage.list_batches(limit=max(1, min(limit, 500)))
 
     @app.post("/api/undo/{batch_id}", dependencies=[Depends(require_token)])
     def undo(batch_id: str):

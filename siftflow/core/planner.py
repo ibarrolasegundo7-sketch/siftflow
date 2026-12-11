@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -38,10 +39,12 @@ def expand_template(template: str, src: Path, virtual_meta: tuple[int, float] | 
         "{parent}": safe_parent,
         "{size_kb}": str(size_kb),
     }
-    out = template
-    for k, v in replacements.items():
-        out = out.replace(k, v)
-    return out
+    # Single pass: values inserted from the file name are never re-expanded
+    # (a file literally named "{name}.txt" must not trigger a second substitution).
+    return _PLACEHOLDER_RE.sub(lambda m: replacements.get(m.group(0), m.group(0)), template)
+
+
+_PLACEHOLDER_RE = re.compile(r"\{[a-z_]+\}")
 
 
 def resolve_collision(

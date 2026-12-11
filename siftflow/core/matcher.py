@@ -25,8 +25,9 @@ def _evaluate_condition(path: Path, stat_res: os.stat_result, cond: Condition) -
     elif ctype == ConditionType.EXTENSION:
         if path.is_file():
             exts = {e.strip().lower().lstrip(".") for e in val.split(",") if e.strip()}
-            file_ext = path.suffix.lower().lstrip(".")
-            result = file_ext in exts
+            lower_name = path.name.lower()
+            # Supports multi-part extensions such as "tar.gz" as well as simple ones.
+            result = any(lower_name.endswith("." + ext) and len(lower_name) > len(ext) + 1 for ext in exts)
 
     elif ctype == ConditionType.NAME_CONTAINS:
         result = val.lower() in path.name.lower()
